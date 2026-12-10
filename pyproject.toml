@@ -1,0 +1,17 @@
+[project]
+name = "hydrosim"
+version = "0.1.0"
+description = "Simulateur générique de vallée hydraulique (réservoirs, usines, biefs)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas"]
+
+[project.optional-dependencies]
+demo = ["plotly"]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["hydrosim*"]
