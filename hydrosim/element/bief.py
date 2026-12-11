@@ -34,10 +34,12 @@ class Bief:
 
     def reponse(self, dt: float, q=0.0):
         """Poids w_k tels que Q_aval(t) = Σ w_k·Q_amont(t − k·dt) (voir physique.py), pour un débit amont q."""
-        tau = self.tau(q)
-        return retard_pur(tau, dt) if self.peclet is None else hayami(tau, self.peclet, dt)
+        return self._poids(self.tau(q), dt)
 
     def longueur(self, dt: float) -> int:
         """Nombre de pas d'historique nécessaires : réponse au temps de trajet le plus long."""
-        tau = self.tau_s if self.q_tau is None else self.tau_q.max()
-        return len(retard_pur(tau, dt) if self.peclet is None else hayami(tau, self.peclet, dt))
+        return len(self._poids(self.tau_s if self.q_tau is None else self.tau_q.max(), dt))
+
+    def _poids(self, tau, dt):
+        """Poids du retard pur, ou de Hayami si un étalement est donné, pour le temps de trajet tau (s)."""
+        return retard_pur(tau, dt) if self.peclet is None else hayami(tau, self.peclet, dt)

@@ -52,9 +52,7 @@ class UsineCtrl(Controller):
             return n, n * q1
         meilleur = (pc0, 0.0, 0)  # (écart à la consigne, débit, groupes) : arrêt
         for n in range(1, el.n_groupes + 1):
-            q = el.q_de(max(pc0, n * el.p_min), z_amont, z_aval, n)
-            qm = el.qmax(z_amont, z_aval)
-            q = q if qm is None else min(q, n * qm)
+            q = self._borne_q(el.q_de(max(pc0, n * el.p_min), z_amont, z_aval, n), n, z_amont, z_aval)
             p = el.p_de(q, z_amont, z_aval, n)
             if p >= n * el.p_min - 1e-9 and (abs(p - pc0), q) < meilleur[:2]:
                 meilleur = (abs(p - pc0), q, n)
@@ -68,10 +66,14 @@ class UsineCtrl(Controller):
             n = min(math.floor(q / q1 + 1e-9), el.n_groupes) if q1 > 0 else 0
             return n, n * q1
         meilleur = (0.0, 0, 0.0)  # (puissance, groupes, débit) : la plus forte puissance pour cette eau
-        qm = el.qmax(z_amont, z_aval)
         for n in range(1, el.n_groupes + 1):
-            qn = q if qm is None else min(q, n * qm)
+            qn = self._borne_q(q, n, z_amont, z_aval)
             p = el.p_de(qn, z_amont, z_aval, n)
             if p >= n * el.p_min - 1e-9 and p > meilleur[0] + 1e-9:
                 meilleur = (p, n, qn)
         return meilleur[1], meilleur[2]
+
+    def _borne_q(self, q, n, z_amont, z_aval):
+        """Débit q (m³/s) ramené au maximum de n groupes à la chute du moment."""
+        qm = self.el.qmax(z_amont, z_aval)
+        return q if qm is None else min(q, n * qm)

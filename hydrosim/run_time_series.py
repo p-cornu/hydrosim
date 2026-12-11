@@ -63,8 +63,8 @@ def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[
         for p in pompes:  # pompage : l'eau remonte de la retenue basse vers la haute
             el = vallee.usines[p]
             out |= usi[p].step(z[el.destination], z[el.reservoir], **consigne(e, p))
-            dispo = max(res[el.reservoir].V - vallee.reservoirs[el.reservoir].vol_min, 0.0) / dt
-            if out[f"{p}-QGEN"] > dispo:  # retenue basse presque vide : la pompe ne peut pas tout prendre
+            dispo = res[el.reservoir].turbinable(q_in[el.reservoir], e.get(f"{el.reservoir}-QBAR", 0.0), q_out[el.reservoir])
+            if out[f"{p}-QGEN"] > dispo:  # comme une turbine, la pompe ne prend pas l'eau sous vol_min
                 out |= usi[p].step(z[el.destination], z[el.reservoir], q=dispo)
             q_out[el.reservoir] += out[f"{p}-QGEN"]
             q_in[el.destination] += out[f"{p}-QGEN"]
