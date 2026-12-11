@@ -1,6 +1,7 @@
 """Conteneurs : Vallee (les ouvrages), Period (l'horizon de simulation), Etat (l'état entre deux simulations)."""
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from .element.usine import Pompe
@@ -66,3 +67,31 @@ class Etat:
     q: dict = field(default_factory=dict)
     hist: dict = field(default_factory=dict)
     pc0: dict = field(default_factory=dict)
+
+
+def verifier(vallee, entrees: pd.DataFrame, etat: Etat):
+    """Refuse avant de simuler ce qui fausserait le résultat sans erreur (appelé par run_time_series).
+
+    entrees attendues : <r>-PAF pour chaque retenue ; une consigne par usine (<u>-PC0-PROG, <u>-PC0 ou <u>-QGEN) ;
+    si besoin <r>-QBAR, <r>-QOUT (débits imposés ≥ 0), <r>-COT-CONS, et les débits amont de biefs non calculés.
+    """
+    res, usines = vallee.reservoirs.keys(), vallee.usines
+    refuse = lambda quoi, noms: exiger(not len(noms), f"{quoi} : {sorted(noms)}")
+    retenues = {el.reservoir for el in usines.values()} | {b.aval for b in vallee.biefs}
+    retenues |= {el.cote_aval for el in usines.values() if isinstance(el.cote_aval, str)}
+    retenues |= {el.destination for el in usines.values() if isinstance(el, Pompe)}
+    refuse("Retenues inconnues (faute de frappe ?)", retenues - res)
+    liens = [(b.source, b.aval) for b in vallee.biefs]
+    refuse("Biefs en double (débit compté deux fois)", {l for l in liens if liens.count(l) > 1})
+    refuse("Volume initial manquant (Etat.vol)", res - etat.vol.keys())
+    refuse("Volume initial d'une retenue inconnue (Etat.vol)", etat.vol.keys() - res)
+    exiger(isinstance(entrees.index, pd.DatetimeIndex) and entrees.index.is_unique, "Entrées : l'index doit être fait de dates, sans doublon")
+    connues = {f"{r}-{s}" for r in res for s in ("PAF", "QBAR", "QOUT", "COT-CONS")}
+    connues |= {f"{u}-{s}" for u in usines for s in ("PC0-PROG", "PC0", "QGEN")} | {b.source for b in vallee.biefs}
+    refuse("Colonnes d'entrée inconnues (faute de frappe ?)", set(entrees.columns) - connues)
+    refuse("Apports manquants (mettre 0 si aucun)", {f"{r}-PAF" for r in res} - set(entrees.columns))
+    refuse("Débits amont ni calculés ni fournis en entrée", {b.source for b in vallee.biefs} - vallee.calculees().keys() - set(entrees.columns))
+    x = entrees.apply(pd.to_numeric)
+    refuse("Valeurs infinies", list(x.columns[np.isinf(x).any()]))
+    refuse("Valeurs manquantes (NaN) ; seule <r>-COT-CONS peut en avoir", [c for c in x if not c.endswith("-COT-CONS") and x[c].isna().any()])
+    refuse("Débits imposés négatifs (créeraient de l'eau)", [c for c in x if c.endswith(("-QBAR", "-QOUT")) and (x[c] < 0).any()])

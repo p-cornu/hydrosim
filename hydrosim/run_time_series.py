@@ -1,3 +1,5 @@
+"""Boucle temporelle. À chaque pas : les pompes, puis chaque retenue de l'amont vers l'aval
+(arrivées des biefs, turbines, bilan de volume). Les équations sont dans physique.py, l'état dans les controllers."""
 import numpy as np
 import pandas as pd
 
@@ -6,26 +8,79 @@ from .controller.reservoir import ReservoirCtrl
 from .controller.usine import UsineCtrl
 from .element.usine import Pompe
 from .physique import exiger
-from .vallee import Etat
+from .vallee import Etat, verifier
 
 
-def aligner(entrees: pd.DataFrame, period) -> pd.DataFrame:
-    """Ramène les entrées au pas de la simulation : moyenne sur chaque pas, pondérée par la durée.
+def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[pd.DataFrame, Etat]:
+    """Simule la vallée sur la période ; renvoie (résultats par pas, état final pour reprendre). Entrées : voir verifier."""
+    verifier(vallee, entrees, etat)
+    sim = Simulation(vallee, period.resolution_s, etat)
+    lignes = [sim.pas(e) for _, e in aligner(entrees, period).iterrows()]
+    return pd.DataFrame(lignes, index=period.index), sim.etat()
 
-    Une entrée vaut sa dernière valeur jusqu'à la suivante (comme APP). Moyenner conserve les volumes
-    quand les données sont plus fines que la simulation (ex. apports au pas 5 min, simulation à 30 min).
-    """
-    idx = period.index
-    fin = idx[-1] + pd.Timedelta(seconds=period.resolution_s)
-    t = entrees.index.union(idx).union([fin])
-    v = entrees.reindex(t).ffill().iloc[:-1]
-    manque = v.columns[v.loc[idx[0]:].isna().any()].tolist()
-    exiger(not manque, f"Entrées absentes sur une partie de la période (commencent trop tard ?) : {manque}")
-    duree = np.diff(t.asi8) / 1e9
-    pas = np.searchsorted(idx.asi8, t.asi8[:-1], side="right") - 1
-    garde = pas >= 0
-    ponderee = v[garde].mul(duree[garde], axis=0).groupby(pas[garde]).sum()
-    return ponderee.div(pd.Series(duree[garde]).groupby(pas[garde]).sum().values, axis=0).set_axis(idx)
+
+class Simulation:
+    """Un controller par élément de la vallée, et l'avancée d'un pas de temps."""
+
+    def __init__(self, vallee, dt, etat):
+        """Crée les controllers à partir de l'état de départ."""
+        self.v = vallee
+        self.res = {r: ReservoirCtrl(el, dt, etat.vol[r], etat.q.get(f"{r}-QOUT-AM", 0.0)) for r, el in vallee.reservoirs.items()}
+        self.usi = {u: UsineCtrl(el, dt, etat.pc0.get(u)) for u, el in vallee.usines.items()}
+        self.bie = [BiefCtrl(b, dt, etat.hist.get(f"{b.source}>{b.aval}"), etat.q.get(b.source, 0.0)) for b in vallee.biefs]
+        self.pompes = [u for u, el in vallee.usines.items() if isinstance(el, Pompe)]
+        self.turbines = {r: [u for u, el in vallee.usines.items() if el.reservoir == r and u not in self.pompes] for r in self.res}
+        self.ordre = vallee.ordre()  # retenues de l'amont vers l'aval
+
+    def pas(self, e):
+        """Un pas ; e : entrées du pas. Renvoie les résultats nommés <OUVRAGE>-<GRANDEUR>."""
+        self.z = {r: rc.z for r, rc in self.res.items()}               # cotes en début de pas
+        self.q_in = {r: e.get(f"{r}-PAF", 0.0) for r in self.res}      # apports, + biefs et pompes
+        self.q_out = {r: e.get(f"{r}-QOUT", 0.0) for r in self.res}    # prélèvements imposés, + pompages
+        out = {}
+        for p in self.pompes:
+            out |= self._pomper(p, e)
+        for r in self.ordre:
+            for bc in self.bie:
+                if bc.el.aval == r:  # débit amont calculé plus haut dans la vallée, sinon donné en entrée
+                    self.q_in[r] += bc.step(out.get(bc.el.source, e.get(bc.el.source, 0.0)))
+            out |= self._turbiner(r, e)
+            q_gen = sum(out[f"{u}-QGEN"] for u in self.turbines[r])
+            out |= self.res[r].step(self.q_in[r], q_gen, e.get(f"{r}-QBAR", 0.0), self.q_out[r], e.get(f"{r}-COT-CONS"))
+        return out
+
+    def _dispo(self, r, e):
+        """Débit que la retenue r peut encore lâcher ce pas sans descendre sous vol_min (m³/s)."""
+        return self.res[r].turbinable(self.q_in[r], e.get(f"{r}-QBAR", 0.0), self.q_out[r])
+
+    def _pomper(self, p, e):
+        """La pompe suit sa consigne, sans prendre l'eau sous vol_min en bas ; l'eau passe de bas en haut."""
+        el, uc = self.v.usines[p], self.usi[p]
+        haut, bas = el.destination, el.reservoir
+        out = uc.step(self.z[haut], self.z[bas], **consigne(e, p))
+        if out[f"{p}-QGEN"] > (dispo := self._dispo(bas, e)):
+            out = uc.step(self.z[haut], self.z[bas], q=dispo)
+        self.q_out[bas] += out[f"{p}-QGEN"]
+        self.q_in[haut] += out[f"{p}-QGEN"]
+        return out
+
+    def _turbiner(self, r, e):
+        """Les turbines de r suivent leur consigne ; retenue trop basse : débits réduits au prorata."""
+        z_aval = {u: self.z.get(self.v.usines[u].cote_aval, self.v.usines[u].cote_aval) for u in self.turbines[r]}
+        out = {}
+        for u in self.turbines[r]:
+            out |= self.usi[u].step(self.z[r], z_aval[u], **consigne(e, u))
+        q_gen = sum(out[f"{u}-QGEN"] for u in self.turbines[r])
+        if q_gen > (dispo := self._dispo(r, e)):  # un groupe peut alors s'arrêter (sous son minimum)
+            for u in self.turbines[r]:
+                out |= self.usi[u].step(self.z[r], z_aval[u], q=out[f"{u}-QGEN"] * dispo / q_gen)
+        return out
+
+    def etat(self):
+        """État en fin de simulation, pour reprendre (voir Etat)."""
+        return Etat({r: rc.V for r, rc in self.res.items()}, q={f"{r}-QOUT-AM": rc.q_am for r, rc in self.res.items()},
+                    hist={f"{bc.el.source}>{bc.el.aval}": bc.hist.copy() for bc in self.bie},
+                    pc0={u: uc.pc0 for u, uc in self.usi.items()})
 
 
 def consigne(e: pd.Series, u: str) -> dict:
@@ -36,74 +91,20 @@ def consigne(e: pd.Series, u: str) -> dict:
     raise KeyError(f"Pas de consigne pour {u}")
 
 
-def verifier(vallee, entrees: pd.DataFrame, etat: Etat):
-    """Refuse avant de simuler ce qui fausserait le résultat sans erreur : nom inconnu (faute de frappe),
-    doublon, état initial incomplet, entrée non finie, manquante ou de signe impossible."""
-    res, usines = vallee.reservoirs.keys(), vallee.usines
-    refuse = lambda quoi, noms: exiger(not len(noms), f"{quoi} : {sorted(noms)}")
-    retenues = {el.reservoir for el in usines.values()} | {b.aval for b in vallee.biefs}
-    retenues |= {el.cote_aval for el in usines.values() if isinstance(el.cote_aval, str)}
-    retenues |= {el.destination for el in usines.values() if isinstance(el, Pompe)}
-    refuse("Retenues inconnues (faute de frappe ?)", retenues - res)
-    liens = [(b.source, b.aval) for b in vallee.biefs]
-    refuse("Biefs en double (débit compté deux fois)", {l for l in liens if liens.count(l) > 1})
-    refuse("Volume initial manquant (Etat.vol)", res - etat.vol.keys())
-    refuse("Volume initial d'une retenue inconnue (Etat.vol)", etat.vol.keys() - res)
-    exiger(isinstance(entrees.index, pd.DatetimeIndex) and entrees.index.is_unique, "Entrées : l'index doit être fait de dates, sans doublon")
-    connues = {f"{r}-{s}" for r in res for s in ("PAF", "QBAR", "QOUT", "COT-CONS")}
-    connues |= {f"{u}-{s}" for u in usines for s in ("PC0-PROG", "PC0", "QGEN")} | {b.source for b in vallee.biefs}
-    refuse("Colonnes d'entrée inconnues (faute de frappe ?)", set(entrees.columns) - connues)
-    refuse("Apports manquants (mettre 0 si aucun)", {f"{r}-PAF" for r in res} - set(entrees.columns))
-    refuse("Débits amont ni calculés ni fournis en entrée", {b.source for b in vallee.biefs} - vallee.calculees().keys() - set(entrees.columns))
-    x = entrees.apply(pd.to_numeric)
-    refuse("Valeurs infinies", list(x.columns[np.isinf(x).any()]))
-    refuse("Valeurs manquantes (NaN) ; seule <r>-COT-CONS peut en avoir", [c for c in x if not c.endswith("-COT-CONS") and x[c].isna().any()])
-    refuse("Débits imposés négatifs (créeraient de l'eau)", [c for c in x if c.endswith(("-QBAR", "-QOUT")) and (x[c] < 0).any()])
+def aligner(entrees: pd.DataFrame, period) -> pd.DataFrame:
+    """Valeur moyenne de chaque entrée sur chaque pas de la simulation.
 
-
-def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[pd.DataFrame, Etat]:
-    """Simule la vallée sur la période ; renvoie les résultats et l'état final (pour reprendre).
-
-    entrees : <res>-PAF, consignes (<usine>-PC0-PROG…), et si besoin <res>-QBAR, <res>-QOUT imposés,
-              <res>-COT-CONS (cote maintenue par les vannes, variable dans le temps).
+    Une entrée vaut sa dernière valeur jusqu'à la suivante (comme APP). Si elle change au milieu d'un pas,
+    on fait la moyenne pondérée par la durée : les volumes sont conservés (ex. apports 5 min, simulation 30 min).
     """
-    verifier(vallee, entrees, etat)
-    dt = period.resolution_s
-    res = {r: ReservoirCtrl(el, dt, etat.vol[r], etat.q.get(f"{r}-QOUT-AM", 0.0)) for r, el in vallee.reservoirs.items()}
-    usi = {u: UsineCtrl(el, dt, etat.pc0.get(u)) for u, el in vallee.usines.items()}
-    bie = [BiefCtrl(b, dt, etat.hist.get(f"{b.source}>{b.aval}"), etat.q.get(b.source, 0.0)) for b in vallee.biefs]
-    pompes = [u for u, el in vallee.usines.items() if isinstance(el, Pompe)]
-    ordre = vallee.ordre()
-    lignes = []
-    for t, e in aligner(entrees, period).iterrows():
-        z = {r: rc.z for r, rc in res.items()}  # cotes en début de pas
-        out, q_in, q_out = {}, {r: e.get(f"{r}-PAF", 0.0) for r in res}, {r: e.get(f"{r}-QOUT", 0.0) for r in res}
-        for p in pompes:  # pompage : l'eau remonte de la retenue basse vers la haute
-            el = vallee.usines[p]
-            out |= usi[p].step(z[el.destination], z[el.reservoir], **consigne(e, p))
-            dispo = res[el.reservoir].turbinable(q_in[el.reservoir], e.get(f"{el.reservoir}-QBAR", 0.0), q_out[el.reservoir])
-            if out[f"{p}-QGEN"] > dispo:  # comme une turbine, la pompe ne prend pas l'eau sous vol_min
-                out |= usi[p].step(z[el.destination], z[el.reservoir], q=dispo)
-            q_out[el.reservoir] += out[f"{p}-QGEN"]
-            q_in[el.destination] += out[f"{p}-QGEN"]
-        for r in ordre:
-            for bc in bie:
-                if bc.el.aval == r:  # source calculée plus en amont, sinon lue dans les entrées
-                    q_in[r] += bc.step(out.get(bc.el.source, e.get(bc.el.source, 0.0)))
-            turb = [u for u, el in vallee.usines.items() if el.reservoir == r and u not in pompes]
-            z_av = {u: z.get(vallee.usines[u].cote_aval, vallee.usines[u].cote_aval) for u in turb}
-            for u in turb:
-                out |= usi[u].step(z[r], z_av[u], **consigne(e, u))
-            q_gen = sum(out[f"{u}-QGEN"] for u in turb)
-            dispo = res[r].turbinable(q_in[r], e.get(f"{r}-QBAR", 0.0), q_out[r])
-            if q_gen > dispo:  # retenue trop basse : débits réduits au prorata (un groupe peut alors s'arrêter)
-                for u in turb:
-                    out |= usi[u].step(z[r], z_av[u], q=out[f"{u}-QGEN"] * dispo / q_gen)
-                q_gen = sum(out[f"{u}-QGEN"] for u in turb)
-            out |= res[r].step(q_in[r], q_gen, e.get(f"{r}-QBAR", 0.0), q_out[r], e.get(f"{r}-COT-CONS"))
-        lignes.append(out)
-
-    fin = Etat({r: rc.V for r, rc in res.items()}, q={f"{r}-QOUT-AM": rc.q_am for r, rc in res.items()},
-               hist={f"{bc.el.source}>{bc.el.aval}": bc.hist.copy() for bc in bie},
-               pc0={u: uc.pc0 for u, uc in usi.items()})
-    return pd.DataFrame(lignes, index=period.index), fin
+    debuts = period.index
+    fin = debuts[-1] + pd.Timedelta(seconds=period.resolution_s)
+    t = entrees.index.union(debuts).union([fin])        # tous les instants où une entrée change ou un pas commence
+    valeur = entrees.reindex(t).ffill().iloc[:-1]        # valeur sur chaque morceau [t_i, t_i+1[
+    duree = pd.Series(np.diff(t.asi8) / 1e9, index=valeur.index)                     # durée de chaque morceau (s)
+    pas = pd.Series(debuts, index=debuts).reindex(valeur.index, method="ffill")       # pas qui contient le morceau
+    garde = pas.notna()                                  # morceaux avant le début : ignorés
+    valeur, duree, pas = valeur[garde], duree[garde], pas[garde]
+    manque = valeur.columns[valeur.isna().any()].tolist()
+    exiger(not manque, f"Entrées absentes sur une partie de la période (commencent trop tard ?) : {manque}")
+    return valeur.mul(duree, axis=0).groupby(pas).sum().div(duree.groupby(pas).sum(), axis=0).rename_axis(None)
