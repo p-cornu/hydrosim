@@ -19,6 +19,22 @@ def scenario(graine):
     v.usines["HAUT"].q_max = rng.choice([None, 150.0])
     v.usines["HAUT"].cote_aval = "MILIEU" if rng.random() < 0.5 else 420.0  # 420 m : chute parfois nulle ou négative
     v.usines["MILIEU"].vitesse_max = rng.choice([None, 0.5])
+    if rng.random() < 0.5:  # groupes discrets, minimum technique
+        v.usines["MILIEU"].n_groupes, v.usines["MILIEU"].p_min = 2, 8.0
+    if rng.random() < 0.5:  # débit max selon la chute
+        v.usines["HAUT"].h_qmax, v.usines["HAUT"].qmax_h = np.array([90.0, 130.0]), np.array([80.0, 200.0])
+    if rng.random() < 0.5:  # pompe à vitesse fixe, tout ou rien
+        pompe = v.usines["HAUT-POMP"]
+        pompe.h_pompe, pompe.q_pompe, pompe.n_groupes = np.array([90.0, 130.0]), np.array([60.0, 30.0]), 2
+    if rng.random() < 0.5:  # retenue longue : cote selon le débit traversant
+        bas = v.reservoirs["BAS"]
+        bas.cote, bas.q_cote = np.stack([bas.cote, bas.cote - 1.0], axis=1), np.array([0.0, 400.0])
+    if rng.random() < 0.4:  # vannes : cote maintenue, débit des vannes limité
+        mil = v.reservoirs["MILIEU"]
+        mil.deversoir, mil.z_consigne, mil.q_vannes_max = "vannes", rng.choice([None, 304.5]), rng.choice([None, 100.0])
+    if rng.random() < 0.5:  # célérité variable
+        for b in v.biefs[1:]:
+            b.q_tau, b.tau_q = np.array([0.0, 300.0]), np.array([5400.0, 1800.0])
     idx = pd.date_range("2026-01-01", periods=48, freq="30min")
     e = pd.DataFrame(rng.uniform(-300, 600, (48, len(COLS))), index=idx, columns=COLS)
     e[[c for c in COLS if "PAF" in c]] *= rng.uniform(0, 1)
@@ -45,11 +61,16 @@ def test_invariants(graine):
         turb = [u for u, el in v.usines.items() if el.reservoir == r and not isinstance(el, Pompe)]
         assert np.allclose(out[[f"{u}-QGEN" for u in turb]].sum(axis=1), out[f"{r}-QTURB"])  # le bief reçoit l'eau turbinée, pas plus
     for u, el in v.usines.items():
-        p, q = out[f"{u}-PC0"], out[f"{u}-QGEN"]
+        p, q, n = out[f"{u}-PC0"], out[f"{u}-QGEN"], out[f"{u}-NB-GROUPES"]
         assert (p >= -1e-9).all() and (q >= -1e-9).all()  # puissance et débit positifs
+        assert ((n >= 0) & (n <= el.n_groupes)).all() and (q[n == 0] == 0).all()
         if el.q_max is not None:
-            assert (q <= el.q_max + 1e-9).all()
+            assert (q <= el.n_groupes * el.q_max + 1e-9).all()
         if el.p_max is not None:
-            assert (p <= el.p_max + 1e-9).all()
+            assert (p <= el.n_groupes * el.p_max + 1e-9).all()
+        assert (p[n > 0] >= n[n > 0] * el.p_min - 1e-6).all()  # aucun groupe sous son minimum technique
+        if getattr(el, "h_pompe", None) is not None:  # vitesse fixe : chaque groupe pompe un débit de sa courbe
+            q1 = q[n > 0] / n[n > 0]
+            assert ((q1 >= el.q_pompe.min() - 1e-9) & (q1 <= el.q_pompe.max() + 1e-9)).all()
         if f"{u}-CHUTE" in out:
             assert (p[out[f"{u}-CHUTE"] <= 0] == 0).all()  # pas de chute, pas de puissance

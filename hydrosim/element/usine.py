@@ -14,8 +14,12 @@ class Usine:
                      (h, q_ce, ce[i, j] = CE(h[i], q_ce[j])) ; voir physique.py.
     Niveau aval    : cote fixe (cote_aval = 253.0), retenue aval (cote_aval = "BAS"),
                      ou rivière dont le niveau monte avec le débit rejeté (courbe tarage_q → tarage_z).
-    p_max, q_max   : puissance et débit maximaux de la machine (chute fixe : bornes de la courbe par défaut).
-    vitesse_max    : variation max de puissance de la machine (MW par minute) ; None = instantanée.
+    p_max, q_max   : puissance et débit maximaux d'un groupe (chute fixe : bornes de la courbe par défaut).
+    h_qmax → qmax_h : débit max d'un groupe selon la chute brute (la turbine avale moins à faible chute).
+    n_groupes, p_min : groupes identiques qui se partagent le débit ; abaques, p_max, q_max et p_min sont
+                     ceux d'UN groupe ; sous p_min (minimum technique), un groupe est arrêté.
+                     P(Q, n) = CE(Hn(Q), Q/n)·Q : le rendement dépend de la charge de chaque groupe.
+    vitesse_max    : variation max de puissance de l'usine (MW par minute) ; None = instantanée.
     """
     nom: str
     reservoir: str
@@ -31,9 +35,13 @@ class Usine:
     p_max: float | None = None          # MW
     q_max: float | None = None          # m³/s
     vitesse_max: float | None = None    # MW/min
+    n_groupes: int = 1
+    p_min: float = 0.0                  # MW, par groupe
+    h_qmax: np.ndarray | None = None    # m, croissant
+    qmax_h: np.ndarray | None = None    # m³/s, par groupe
 
     def __post_init__(self):
-        for k in ("pc0", "q", "h", "ce", "q_ce", "tarage_q", "tarage_z"):
+        for k in ("pc0", "q", "h", "ce", "q_ce", "tarage_q", "tarage_z", "h_qmax", "qmax_h"):
             if getattr(self, k) is not None:
                 setattr(self, k, np.asarray(getattr(self, k), float))
         if self.ce is None and self.pc0 is None:
@@ -60,34 +68,47 @@ class Usine:
         ce = interp2(h, q, self.h, self.q_ce, self.ce) if self.ce.ndim == 2 else np.interp(h, self.h, self.ce)
         return max(ce * hn / h, 0.0)
 
-    def q_de(self, p, z_amont=None, z_aval=None):
-        """Débit qui donne la puissance p ; si p est inatteignable, débit de la puissance maximale.
+    def qmax(self, z_amont=None, z_aval=None):
+        """Débit max d'un groupe : q_max, réduit selon la chute brute si (h_qmax, qmax_h) est donné ; None = pas de limite."""
+        if self.h_qmax is None:
+            return self.q_max
+        q = float(np.interp(self.chute(z_amont, z_aval, 0.0), self.h_qmax, self.qmax_h))
+        return q if self.q_max is None else min(q, self.q_max)
+
+    def q_de(self, p, z_amont=None, z_aval=None, n=1):
+        """Débit total qui donne la puissance p avec n groupes ; si p est inatteignable, débit de la puissance maximale.
 
         Avec pertes de charge, P(Q) = CE(H − k·Q²)·Q passe par un maximum : on le cherche sur une grille,
         puis on résout P(Q) = p par dichotomie sur la partie croissante.
         """
+        if n <= 0 or p <= 0:
+            return 0.0
         if not self.chute_variable:
-            return float(np.interp(p, self.pc0, self.q))
+            return n * float(np.interp(p / n, self.pc0, self.q))
         h0 = self.chute(z_amont, z_aval, 0.0)
         ce0 = self._ce(h0, 0.0)
-        if ce0 <= 0 or p <= 0:
-            return 0.0  # pas de chute ou rien demandé : la machine ne produit rien
+        if ce0 <= 0:
+            return 0.0  # pas de chute : la machine ne produit rien
+        qm = self.qmax(z_amont, z_aval)
         turbine_avec_pertes = self.k_pertes > 0 and not isinstance(self, Pompe)
-        q_lim = self.q_max or (np.sqrt(h0 / self.k_pertes) if turbine_avec_pertes else 4 * p / ce0)
+        q_lim = n * qm if qm is not None else (np.sqrt(h0 / self.k_pertes) if turbine_avec_pertes else 4 * p / ce0)
         grille = np.linspace(0, q_lim, 201)
-        q_pmax = grille[np.argmax([self.p_de(q, z_amont, z_aval) for q in grille])]
-        if self.p_de(q_pmax, z_amont, z_aval) <= p:
+        q_pmax = grille[np.argmax([self.p_de(q, z_amont, z_aval, n) for q in grille])]
+        if self.p_de(q_pmax, z_amont, z_aval, n) <= p:
             return float(q_pmax)
         bas, haut = 0.0, q_pmax
         for _ in range(50):
             q = (bas + haut) / 2
-            bas, haut = (q, haut) if self.p_de(q, z_amont, z_aval) < p else (bas, q)
+            bas, haut = (q, haut) if self.p_de(q, z_amont, z_aval, n) < p else (bas, q)
         return float((bas + haut) / 2)
 
-    def p_de(self, q, z_amont=None, z_aval=None):
+    def p_de(self, q, z_amont=None, z_aval=None, n=1):
+        """Puissance de n groupes qui se partagent le débit total q (chacun turbine q/n)."""
+        if n <= 0 or q <= 0:
+            return 0.0
         if not self.chute_variable:
-            return float(np.interp(q, self.q, self.pc0))
-        return float(puissance(self._ce(self.chute(z_amont, z_aval, q), q), q))
+            return n * float(np.interp(q / n, self.q, self.pc0))
+        return float(puissance(self._ce(self.chute(z_amont, z_aval, q), q / n), q))
 
 
 @dataclass
@@ -95,8 +116,25 @@ class Pompe(Usine):
     """Pompe : prend l'eau dans `reservoir` (retenue basse) et la remonte dans `destination` (retenue haute).
 
     P = CE·Q avec la hauteur à franchir H = Z_destination − Z_reservoir + k·Q² (les pertes s'ajoutent).
+    Vitesse fixe (h_pompe → q_pompe donnés) : un groupe en marche pompe le débit imposé par sa courbe
+    Q(H) à la hauteur géométrique H ; on ne règle que le nombre de groupes (tout ou rien par groupe).
     """
     destination: str = None
+    h_pompe: np.ndarray | None = None  # m, hauteur géométrique, croissante
+    q_pompe: np.ndarray | None = None  # m³/s, débit d'un groupe (décroît quand H monte)
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.h_pompe is not None:
+            self.h_pompe, self.q_pompe = np.asarray(self.h_pompe, float), np.asarray(self.q_pompe, float)
+
+    @property
+    def vitesse_fixe(self) -> bool:
+        return self.h_pompe is not None
+
+    def q_groupe(self, z_amont, z_aval):
+        """Débit d'un groupe à vitesse fixe, lu sur sa courbe Q(H)."""
+        return max(float(np.interp(z_amont - z_aval, self.h_pompe, self.q_pompe)), 0.0)
 
     def chute(self, z_amont, z_aval, q):
         return z_amont - z_aval + self.k_pertes * q**2

@@ -3,8 +3,11 @@ import pandas as pd
 import pytest
 
 from hydrosim import Etat, Period, caler_bief, depassements, resume, run_time_series
+from hydrosim.controller.bief import BiefCtrl
 from hydrosim.element.bief import Bief
-from hydrosim.element.usine import Usine
+from hydrosim.controller.usine import UsineCtrl
+from hydrosim.element.reservoir import Reservoir
+from hydrosim.element.usine import Pompe, Usine
 from hydrosim.exemples import vallee_fictive
 
 IDX = pd.date_range("2026-01-01", periods=48, freq="30min")
@@ -15,6 +18,10 @@ def entrees(**consignes):
     e = {"HAUT-PAF": 60.0, "MILIEU-PAF": 15.0, "BAS-PAF": 5.0, "HAUT-PC0-PROG": 80.0,
          "HAUT-POMP-PC0-PROG": 0.0, "MILIEU-PC0-PROG": 15.0, "BAS-PC0-PROG": 12.0}
     return pd.DataFrame(e | consignes, index=IDX)
+
+
+def simu_v(v, e=None):
+    return run_time_series(v, Period(IDX[0], 48), entrees() if e is None else e, ETAT)
 
 
 def simu(e=None, etat=ETAT, dt=1800, pe=None, nb=None):
@@ -211,3 +218,90 @@ def test_erreurs_explicites():
 
 def test_ordre():
     assert vallee_fictive().ordre() == ["HAUT", "MILIEU", "BAS"]
+
+
+# --- Groupes discrets, pompe à vitesse fixe, débit max selon la chute, retenue longue, vannes, célérité variable ---
+
+def groupes():
+    return UsineCtrl(Usine("U", "R", pc0=[0, 10, 40], q=[0, 40, 200], n_groupes=3, p_min=10.0), 1800)
+
+
+def test_groupes_discrets():
+    """Chaque groupe : 10 à 40 MW ; la consigne est approchée au débit le plus faible, jamais sous le minimum technique."""
+    u = groupes()
+    assert u.step(pc0=5.0)["U-NB-GROUPES"] == 0                 # 5 MW : aussi loin de 0 que de 10, arrêt (moins d'eau)
+    assert u.step(pc0=7.0)["U-PC0"] == pytest.approx(10.0)      # zone interdite : groupe au minimum technique
+    o = u.step(pc0=60.0)
+    assert o["U-NB-GROUPES"] == 3 and o["U-PC0"] == pytest.approx(60)  # 3 × 20 MW : 280 m³/s, contre 293 avec 2 × 30 MW
+    assert u.step(pc0=150.0)["U-PC0"] == pytest.approx(120)     # 3 × 40 MW au plus
+
+
+def test_groupes_debit_impose():
+    u = groupes()
+    assert u.step(q=30.0)["U-QGEN"] == 0  # 30 m³/s : un groupe ne ferait que 7,5 MW, sous son minimum
+    o = u.step(q=100.0)
+    assert o["U-NB-GROUPES"] == 2 and o["U-PC0"] == pytest.approx(23.75)  # 2 × 50 m³/s rendent plus que 1 × 100
+
+
+def test_pompe_vitesse_fixe():
+    """Tout ou rien : un groupe pompe le débit de sa courbe Q(H), on ne choisit que le nombre de groupes."""
+    p = UsineCtrl(Pompe("P", "BAS", destination="HAUT", h=[90, 130], ce=[1.0, 1.4], h_pompe=[90, 130],
+                        q_pompe=[40, 20], n_groupes=2), 1800)
+    o = p.step(420, 310, pc0=50.0)  # H = 110 m : 30 m³/s et 36 MW par groupe
+    assert o["P-QGEN"] == pytest.approx(30) and o["P-PC0"] == pytest.approx(36)
+    assert p.step(420, 310, pc0=60.0)["P-QGEN"] == pytest.approx(60)
+    assert p.step(420, 310, q=45.0)["P-QGEN"] == pytest.approx(30)  # eau limitée : un seul groupe
+    assert p.step(400, 310, pc0=50.0)["P-QGEN"] == pytest.approx(40)  # H = 90 m : 40 m³/s et 40 MW par groupe
+
+
+def test_debit_max_selon_chute():
+    u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300, q_max=200, h_qmax=[90, 130], qmax_h=[100, 200])
+    o = UsineCtrl(u, 1800).step(400, 300, pc0=500.0)  # chute 100 m : 125 m³/s au plus
+    assert o["U-QGEN"] == pytest.approx(125)
+
+
+def test_retenue_longue():
+    """Retenue au fil de l'eau : à volume égal, la cote au barrage dépend du débit qui traverse."""
+    r = Reservoir("R", vol=[0, 1e6, 2e6], cote=[[250, 249], [253, 252], [254, 253.5]], q_cote=[0, 400])
+    assert r.cote_de(1e6, 0) == 253 and r.cote_de(1e6, 200) == pytest.approx(252.5)
+    v = vallee_fictive()
+    v.reservoirs["BAS"] = Reservoir("BAS", r.vol, r.cote, vol_min=0.2e6, q_cote=r.q_cote)
+    out, fin = simu_v(v)
+    attendu = [r.cote_de(vol, q) for vol, q in zip(out["BAS-VOL"], out["BAS-QOUT-AM"])]
+    assert np.allclose(out["BAS-COT"], attendu) and fin.q["BAS-QOUT-AM"] == out["BAS-QOUT-AM"].iloc[-1]
+
+
+def test_vannes():
+    """Vannes pilotées : débit donné en entrée, ou ouverture qui maintient une cote (constante ou variable)."""
+    v = vallee_fictive()
+    v.reservoirs["MILIEU"].deversoir = "vannes"
+    out, _ = simu_v(v, entrees(**{"MILIEU-QBAR": 20.0}))
+    assert (out["MILIEU-QBAR"] == 20).all()  # la loi du seuil (z_dev) n'est plus utilisée
+    v.reservoirs["MILIEU"].z_consigne = 304.5
+    crue = entrees(**{"MILIEU-PAF": 400.0})
+    out, _ = simu_v(v, crue)
+    assert out["MILIEU-COT"].max() == pytest.approx(304.5) and out["MILIEU-QBAR"].iloc[-1] > 200
+    cons = np.where(IDX.hour < 12, 304.5, 304.0)
+    out, _ = simu_v(v, crue.assign(**{"MILIEU-COT-CONS": cons}))
+    assert out["MILIEU-COT"].iloc[-1] == pytest.approx(304.0)  # consigne abaissée à midi
+    v.reservoirs["MILIEU"].q_vannes_max = 50.0
+    out, _ = simu_v(v, crue)
+    sous_vmax = out["MILIEU-VOL"] < v.reservoirs["MILIEU"].vol_max - 1
+    assert (out.loc[sous_vmax, "MILIEU-QBAR"] <= 50 + 1e-9).all() and out["MILIEU-COT"].max() > 304.5  # vannes trop petites : ça monte
+    assert out["MILIEU-COT"].max() == pytest.approx(306)  # … jusqu'au débordement (vol_max)
+    with pytest.raises(ValueError, match="vannes"):
+        Reservoir("R", [0, 1], [0, 1], deversoir="vanne")
+
+
+def test_celerite_variable():
+    """L'onde va plus vite à fort débit ; toute l'eau entrée finit par sortir."""
+    b = BiefCtrl(Bief("A-QGEN", "B", q_tau=[0, 100], tau_q=[3600, 1800]), 1800)
+    sortie = [b.step(q) for q in [100, 0, 0, 0]]
+    assert sortie == [0, 100, 0, 0]  # 100 m³/s : 30 min
+    b = BiefCtrl(Bief("A-QGEN", "B", q_tau=[0, 100], tau_q=[3600, 1800]), 1800)
+    assert [b.step(q) for q in [1e-9, 0, 0, 0]][2] == pytest.approx(1e-9)  # débit faible : 1 h
+    rng = np.random.default_rng(0)
+    for pe in (None, 10):
+        b = BiefCtrl(Bief("A-QGEN", "B", peclet=pe, q_tau=[0, 300], tau_q=[7200, 1800]), 300)
+        q = np.concatenate([rng.uniform(0, 300, 200), np.zeros(200)])
+        assert sum(b.step(x) for x in q) == pytest.approx(q.sum())

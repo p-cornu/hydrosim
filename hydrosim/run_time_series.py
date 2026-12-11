@@ -39,10 +39,11 @@ def consigne(e: pd.Series, u: str) -> dict:
 def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[pd.DataFrame, Etat]:
     """Simule la vallée sur la période ; renvoie les résultats et l'état final (pour reprendre).
 
-    entrees : <res>-PAF, consignes (<usine>-PC0-PROG…), et si besoin <res>-QBAR, <res>-QOUT imposés.
+    entrees : <res>-PAF, consignes (<usine>-PC0-PROG…), et si besoin <res>-QBAR, <res>-QOUT imposés,
+              <res>-COT-CONS (cote maintenue par les vannes, variable dans le temps).
     """
     dt = period.resolution_s
-    res = {r: ReservoirCtrl(el, dt, etat.vol[r]) for r, el in vallee.reservoirs.items()}
+    res = {r: ReservoirCtrl(el, dt, etat.vol[r], etat.q.get(f"{r}-QOUT-AM", 0.0)) for r, el in vallee.reservoirs.items()}
     usi = {u: UsineCtrl(el, dt, etat.pc0.get(u)) for u, el in vallee.usines.items()}
     bie = [BiefCtrl(b, dt, etat.hist.get(f"{b.source}>{b.aval}"), etat.q.get(b.source, 0.0)) for b in vallee.biefs]
     pompes = [u for u, el in vallee.usines.items() if isinstance(el, Pompe)]
@@ -76,14 +77,15 @@ def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[
             for u in turb:
                 out |= usi[u].step(z[r], z_av[u], **consigne(e, u))
             q_gen = sum(out[f"{u}-QGEN"] for u in turb)
-            out |= res[r].step(q_in[r], q_gen, e.get(f"{r}-QBAR", 0.0), q_out[r])
-            if out[f"{r}-QTURB"] < q_gen:  # retenue trop basse : débit turbiné réduit au prorata
+            dispo = res[r].turbinable(q_in[r], e.get(f"{r}-QBAR", 0.0), q_out[r])
+            if q_gen > dispo:  # retenue trop basse : débits réduits au prorata (un groupe peut alors s'arrêter)
                 for u in turb:
-                    q = out[f"{u}-QGEN"] * out[f"{r}-QTURB"] / q_gen
-                    out |= usi[u].step(z[r], z_av[u], q=q)
+                    out |= usi[u].step(z[r], z_av[u], q=out[f"{u}-QGEN"] * dispo / q_gen)
+                q_gen = sum(out[f"{u}-QGEN"] for u in turb)
+            out |= res[r].step(q_in[r], q_gen, e.get(f"{r}-QBAR", 0.0), q_out[r], e.get(f"{r}-COT-CONS"))
         lignes.append(out)
 
-    fin = Etat({r: rc.V for r, rc in res.items()},
+    fin = Etat({r: rc.V for r, rc in res.items()}, q={f"{r}-QOUT-AM": rc.q_am for r, rc in res.items()},
                hist={f"{bc.el.source}>{bc.el.aval}": bc.hist.copy() for bc in bie},
                pc0={u: uc.pc0 for u, uc in usi.items()})
     return pd.DataFrame(lignes, index=period.index), fin

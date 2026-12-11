@@ -1,28 +1,75 @@
+import math
+
+from ..element.usine import Pompe
 from .base import Controller
 
 
 class UsineCtrl(Controller):
-    """Suit une consigne de puissance PC0 (MW) ou de débit (m³/s) ; cotes prises en début de pas."""
+    """Suit une consigne de puissance PC0 (MW) ou de débit (m³/s) ; cotes prises en début de pas.
+
+    Choisit aussi le nombre de groupes en marche : celui qui approche le mieux la consigne,
+    à débit minimal (meilleur rendement), sans faire tourner un groupe sous son minimum technique.
+    """
 
     def __init__(self, element, dt, pc0_init=None):
         super().__init__(element, dt)
         self.pc0 = pc0_init  # puissance du pas précédent, pour la vitesse de variation
 
     def step(self, z_amont=None, z_aval=None, pc0=None, q=None):
-        el, n = self.el, self.el.nom
-        if q is None:  # la machine ne peut pas suivre une consigne hors de ses limites
-            pc0 = max(pc0, 0.0) if el.p_max is None else min(max(pc0, 0.0), el.p_max)
-            if el.vitesse_max is not None and self.pc0 is not None:  # elle monte et descend à vitesse finie
-                pas = el.vitesse_max * self.dt / 60
-                pc0 = min(max(pc0, self.pc0 - pas), self.pc0 + pas)
-            q = el.q_de(pc0, z_amont, z_aval)
+        el, n_ = self.el, self.el.nom
+        z = (z_amont, z_aval)
+        if q is None:
+            n, q = self._repartir(self._borner(pc0), *z)
         else:
-            q = max(q, 0.0)
-        if el.q_max is not None and q > el.q_max:
-            q = el.q_max
-        pc0 = el.p_de(q, z_amont, z_aval)
-        self.pc0 = pc0
-        out = {f"{n}-PC0": pc0, f"{n}-QGEN": q}
+            n, q = self._groupes_pour(max(q, 0.0), *z)
+        p = el.p_de(q, *z, n)
+        self.pc0 = p
+        out = {f"{n_}-PC0": p, f"{n_}-QGEN": q, f"{n_}-NB-GROUPES": n}
         if el.chute_variable:
-            out[f"{n}-CHUTE"] = float(el.chute(z_amont, z_aval, q))
+            out[f"{n_}-CHUTE"] = float(el.chute(*z, q))
         return out
+
+    def _borner(self, pc0):
+        """La consigne reste dans [0, n_groupes·p_max] et varie à vitesse finie."""
+        el = self.el
+        pc0 = max(pc0, 0.0)
+        if el.p_max is not None:
+            pc0 = min(pc0, el.n_groupes * el.p_max)
+        if el.vitesse_max is not None and self.pc0 is not None:
+            pas = el.vitesse_max * self.dt / 60
+            pc0 = min(max(pc0, self.pc0 - pas), self.pc0 + pas)
+        return pc0
+
+    def _repartir(self, pc0, z_amont, z_aval):
+        """(nombre de groupes, débit total) pour une consigne de puissance."""
+        el = self.el
+        if isinstance(el, Pompe) and el.vitesse_fixe:  # tout ou rien : nombre entier de groupes à débit imposé
+            q1 = el.q_groupe(z_amont, z_aval)
+            p1 = el.p_de(q1, z_amont, z_aval, 1)
+            n = min(round(pc0 / p1), el.n_groupes) if p1 > 0 else 0
+            return n, n * q1
+        meilleur = (pc0, 0.0, 0)  # (écart à la consigne, débit, groupes) : arrêt
+        for n in range(1, el.n_groupes + 1):
+            q = el.q_de(max(pc0, n * el.p_min), z_amont, z_aval, n)
+            qm = el.qmax(z_amont, z_aval)
+            q = q if qm is None else min(q, n * qm)
+            p = el.p_de(q, z_amont, z_aval, n)
+            if p >= n * el.p_min - 1e-9 and (abs(p - pc0), q) < meilleur[:2]:
+                meilleur = (abs(p - pc0), q, n)
+        return meilleur[2], meilleur[1]
+
+    def _groupes_pour(self, q, z_amont, z_aval):
+        """(nombre de groupes, débit total ≤ q) pour un débit imposé, ex. retenue trop basse ou consigne en débit."""
+        el = self.el
+        if isinstance(el, Pompe) and el.vitesse_fixe:
+            q1 = el.q_groupe(z_amont, z_aval)
+            n = min(math.floor(q / q1 + 1e-9), el.n_groupes) if q1 > 0 else 0
+            return n, n * q1
+        meilleur = (0.0, 0, 0.0)  # (puissance, groupes, débit) : la plus forte puissance pour cette eau
+        qm = el.qmax(z_amont, z_aval)
+        for n in range(1, el.n_groupes + 1):
+            qn = q if qm is None else min(q, n * qm)
+            p = el.p_de(qn, z_amont, z_aval, n)
+            if p >= n * el.p_min - 1e-9 and p > meilleur[0] + 1e-9:
+                meilleur = (p, n, qn)
+        return meilleur[1], meilleur[2]
