@@ -50,6 +50,7 @@ def resume(ecarts: pd.DataFrame) -> pd.DataFrame:
 
 
 def _decouper(cle: str):
+    """Sépare une clé en (variable, type), ex. "BAS-COT-MAX" → ("BAS-COT", "MAX")."""
     for type_ in ("VAR-MAX", "DUREE-MIN", "INTERDIT", "MIN", "MAX", "END"):
         if cle.endswith("-" + type_):
             return cle.removesuffix("-" + type_), type_

@@ -7,6 +7,7 @@ from .vallee import Vallee
 
 
 def vallee_fictive(peclet=None) -> Vallee:
+    """Vallée fictive HAUT → MILIEU → BAS ; peclet : étalement des biefs MILIEU → BAS (None = retard pur)."""
     v = Vallee()
     create_reservoir(v, "HAUT", vol=[0, 100e6, 200e6], cote=[400, 420, 430])
     create_reservoir(v, "MILIEU", vol=[0, 2e6, 4e6], cote=[300, 304, 306], z_dev=[305, 306], q_dev=[0, 300])

@@ -41,6 +41,7 @@ class Usine:
     qmax_h: np.ndarray | None = None    # m³/s, par groupe
 
     def __post_init__(self):
+        """Convertit les tables, vérifie qu'une courbe est donnée ; en chute fixe, p_max et q_max bornés par la courbe."""
         for k in ("pc0", "q", "h", "ce", "q_ce", "tarage_q", "tarage_z", "h_qmax", "qmax_h"):
             if getattr(self, k) is not None:
                 setattr(self, k, np.asarray(getattr(self, k), float))
@@ -54,6 +55,7 @@ class Usine:
 
     @property
     def chute_variable(self) -> bool:
+        """Vrai si la puissance se calcule par P = CE·Q (table CE donnée)."""
         return self.ce is not None
 
     def chute(self, z_amont, z_aval, q):
@@ -124,12 +126,14 @@ class Pompe(Usine):
     q_pompe: np.ndarray | None = None  # m³/s, débit d'un groupe (décroît quand H monte)
 
     def __post_init__(self):
+        """Comme Usine, plus la conversion de la courbe Q(H) d'une pompe à vitesse fixe."""
         super().__post_init__()
         if self.h_pompe is not None:
             self.h_pompe, self.q_pompe = np.asarray(self.h_pompe, float), np.asarray(self.q_pompe, float)
 
     @property
     def vitesse_fixe(self) -> bool:
+        """Vrai si la pompe suit sa courbe Q(H) : tout ou rien par groupe."""
         return self.h_pompe is not None
 
     def q_groupe(self, z_amont, z_aval):
@@ -137,4 +141,5 @@ class Pompe(Usine):
         return max(float(np.interp(z_amont - z_aval, self.h_pompe, self.q_pompe)), 0.0)
 
     def chute(self, z_amont, z_aval, q):
+        """Hauteur à franchir H = Z_haut − Z_bas + k·Q² (m) ; z_amont : cote haute, z_aval : cote basse (m NGF)."""
         return z_amont - z_aval + self.k_pertes * q**2

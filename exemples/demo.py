@@ -16,7 +16,6 @@ etat = Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6})
 pur, _ = run_time_series(vallee_fictive(), Period(idx[0], 48, 1800), e, etat)
 hay, _ = run_time_series(vallee_fictive(peclet=20), Period(idx[0], 288, 300), e, etat)
 df = hay.add_suffix(" (Hayami, 5 min)").join(pur.add_suffix(" (retard pur, 30 min)"), how="outer").ffill()
-fig = trace(df, ["MILIEU-QGEN (Hayami, 5 min)", "BAS-QIN (retard pur, 30 min)", "BAS-QIN (Hayami, 5 min)"],
-            ["HAUT-CHUTE (Hayami, 5 min)"], ["HAUT-POMP-QGEN (Hayami, 5 min)", "MILIEU-COT (Hayami, 5 min)"],
-            titre="Vallée fictive")
+fig = trace(df, "MILIEU-QGEN (Hayami, 5 min)", "BAS-QIN (retard pur, 30 min)", "BAS-QIN (Hayami, 5 min)",
+            "HAUT-POMP-QGEN (Hayami, 5 min)", titre="Vallée fictive : débits (m³/s)")
 fig.write_html("exemples/demo.html", include_plotlyjs="cdn")

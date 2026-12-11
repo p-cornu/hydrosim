@@ -47,6 +47,7 @@ def scenario(graine):
 
 @pytest.mark.parametrize("graine", range(300))
 def test_invariants(graine):
+    """Lois physiques vérifiées à chaque pas d'un scénario tiré au hasard."""
     v, per, e, etat = scenario(graine)
     out, _ = run_time_series(v, per, e, etat)
     dt = per.resolution_s

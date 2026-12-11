@@ -21,6 +21,7 @@ class Bief:
     tau_q: np.ndarray | None = None  # s
 
     def __post_init__(self):
+        """Convertit les tables en tableaux numpy ; vérifie τ > 0 si un étalement est donné."""
         if self.q_tau is not None:
             self.q_tau, self.tau_q = np.asarray(self.q_tau, float), np.asarray(self.tau_q, float)
         taus = [self.tau_s] if self.q_tau is None else self.tau_q
@@ -28,6 +29,7 @@ class Bief:
             raise ValueError(f"Bief {self.source}>{self.aval} : l'étalement (peclet) demande un temps de trajet > 0")
 
     def tau(self, q=0.0):
+        """Temps de trajet τ (s) pour un débit amont q (m³/s)."""
         return self.tau_s if self.q_tau is None else float(np.interp(q, self.q_tau, self.tau_q))
 
     def reponse(self, dt: float, q=0.0):

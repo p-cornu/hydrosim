@@ -11,6 +11,7 @@ class BiefCtrl(Controller):
     """
 
     def __init__(self, element, dt, hist=None, q_init=0.0):
+        """hist : historique repris d'un Etat (m³/s) ; sinon débit q_init (m³/s) sur tout l'historique."""
         super().__init__(element, dt)
         n = element.longueur(dt)
         if hist is not None and len(hist) != n:
@@ -20,6 +21,7 @@ class BiefCtrl(Controller):
         self._cache = {}
 
     def _poids(self, q):
+        """Poids w_k (−) d'un débit amont q (m³/s), complétés de zéros ; mis en cache par temps de trajet."""
         tau = round(self.el.tau(q))
         if tau not in self._cache:
             w = self.el.reponse(self.dt, q)

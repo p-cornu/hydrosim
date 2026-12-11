@@ -34,6 +34,7 @@ class Reservoir:
     q_vannes_max: float | None = None  # m³/s
 
     def __post_init__(self):
+        """Vérifie l'option de déversoir, convertit les tables, fixe vol_min et vol_max par défaut."""
         if self.deversoir not in ("seuil", "vannes"):
             raise ValueError(f"{self.nom} : deversoir = 'seuil' ou 'vannes', pas {self.deversoir!r}")
         self.vol, self.cote = np.asarray(self.vol, float), np.asarray(self.cote, float)
@@ -54,4 +55,5 @@ class Reservoir:
         return float(np.interp(z, cotes, self.vol))
 
     def deverse(self, z) -> float:
+        """Débit du déversoir à seuil (m³/s) à la cote z (m NGF) ; 0 sous le seuil ou sans déversoir."""
         return 0.0 if self.z_dev is None else float(np.interp(z, self.z_dev, self.q_dev, left=0.0))

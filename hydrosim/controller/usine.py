@@ -12,10 +12,12 @@ class UsineCtrl(Controller):
     """
 
     def __init__(self, element, dt, pc0_init=None):
+        """pc0_init : puissance du pas précédent (MW), pour la vitesse de variation."""
         super().__init__(element, dt)
         self.pc0 = pc0_init  # puissance du pas précédent, pour la vitesse de variation
 
     def step(self, z_amont=None, z_aval=None, pc0=None, q=None):
+        """Un pas : consigne pc0 (MW) ou débit q (m³/s), cotes amont / aval de début de pas (m NGF) ; renvoie PC0, QGEN, NB-GROUPES, CHUTE."""
         el, n_ = self.el, self.el.nom
         z = (z_amont, z_aval)
         if q is None:

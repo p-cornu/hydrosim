@@ -15,21 +15,25 @@ ETAT = Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6})
 
 
 def entrees(**consignes):
+    """Entrées de la vallée fictive (apports m³/s, consignes MW), modifiables par mot-clé."""
     e = {"HAUT-PAF": 60.0, "MILIEU-PAF": 15.0, "BAS-PAF": 5.0, "HAUT-PC0-PROG": 80.0,
          "HAUT-POMP-PC0-PROG": 0.0, "MILIEU-PC0-PROG": 15.0, "BAS-PC0-PROG": 12.0}
     return pd.DataFrame(e | consignes, index=IDX)
 
 
 def simu_v(v, e=None):
+    """Simule la vallée v sur 24 h au pas de 30 min."""
     return run_time_series(v, Period(IDX[0], 48), entrees() if e is None else e, ETAT)
 
 
 def simu(e=None, etat=ETAT, dt=1800, pe=None, nb=None):
+    """Simule la vallée fictive (pas dt en s, étalement pe, nb pas)."""
     return run_time_series(vallee_fictive(pe), Period(IDX[0], nb or int(86400 / dt), dt), entrees() if e is None else e, etat)
 
 
 @pytest.mark.parametrize("tau, dt", [(1800, 1800), (1800, 300), (2700, 1800), (0, 300)])
 def test_retard_pur(tau, dt):
+    """Poids du retard pur : somme 1, retard moyen = τ, même entre deux pas."""
     w = Bief("A-QGEN", "B", tau).reponse(dt)
     assert w.sum() == pytest.approx(1)
     assert (np.arange(len(w)) * dt) @ w == pytest.approx(tau)  # retard moyen = tau
@@ -37,6 +41,7 @@ def test_retard_pur(tau, dt):
 
 @pytest.mark.parametrize("pe", [5, 20, 100])
 def test_hayami(pe):
+    """Poids de Hayami : somme 1, retard moyen ≈ τ."""
     w = Bief("A-QGEN", "B", 1800, pe).reponse(300)
     assert w.sum() == pytest.approx(1)
     assert (np.arange(len(w)) * 300) @ w == pytest.approx(1800, rel=0.05)  # retard moyen ≈ τ
@@ -44,6 +49,7 @@ def test_hayami(pe):
 
 @pytest.mark.parametrize("dt, pe", [(1800, None), (300, None), (300, 20)])
 def test_bilan_de_masse(dt, pe):
+    """Variation de volume = somme des débits entrants − sortants, pour chaque retenue."""
     out, _ = simu(entrees(**{"HAUT-POMP-PC0-PROG": 50.0}), dt=dt, pe=pe)
     for r, v0 in ETAT.vol.items():
         flux = dt * (out[f"{r}-QIN"] - out[f"{r}-QTURB"] - out[f"{r}-QBAR"] - out[f"{r}-QOUT"]).sum()
@@ -51,12 +57,14 @@ def test_bilan_de_masse(dt, pe):
 
 
 def test_pompe():
+    """L'eau pompée quitte la retenue basse et arrive dans la haute."""
     out, _ = simu(entrees(**{"HAUT-POMP-PC0-PROG": 50.0}))
     assert np.allclose(out["MILIEU-QOUT"], out["HAUT-POMP-QGEN"])  # eau prise dans MILIEU…
     assert out["HAUT-QIN"].iloc[0] == pytest.approx(60 + out["HAUT-POMP-QGEN"].iloc[0])  # … remontée dans HAUT
 
 
 def test_chute_variable_et_pertes():
+    """Pertes de charge : plus de débit pour la même puissance ; la chute baisse quand la retenue se vide."""
     v = vallee_fictive()
     u = v.usines["HAUT"]
     q = u.q_de(100.0, z_amont=425, z_aval=305)  # chute brute 120 m
@@ -82,6 +90,7 @@ def test_niveau_aval_selon_debit():
 
 
 def test_vitesse_de_variation():
+    """La puissance monte au plus de v_max·dt par pas ; la dernière puissance est gardée pour reprendre."""
     v = vallee_fictive()
     v.usines["MILIEU"].vitesse_max = 0.5  # MW/min, soit 15 MW par pas de 30 min
     e = entrees(**{"MILIEU-PC0-PROG": np.where(IDX.hour >= 1, 40.0, 10.0)})
@@ -91,12 +100,14 @@ def test_vitesse_de_variation():
 
 
 def test_volume_minimal():
+    """Sous vol_min, on ne turbine plus : la consigne n'est pas tenue."""
     out, _ = simu(entrees(**{"BAS-PC0-PROG": 30.0, "BAS-PAF": 0.0, "MILIEU-PC0-PROG": 0.0}))
     assert out["BAS-VOL"].min() >= 0.2e6 - 1
     assert out["BAS-QGEN"].iloc[-1] < 200 and out["BAS-PC0"].iloc[-1] < 30  # consigne non tenue
 
 
 def test_deversoir():
+    """Retenue au-dessus du seuil : le déversoir débite."""
     out, _ = simu(etat=Etat(ETAT.vol | {"MILIEU": 3.5e6}))
     assert out["MILIEU-QBAR"].iloc[0] > 0
 
@@ -110,6 +121,7 @@ def test_reprise():
 
 
 def test_depassements():
+    """Chaque type de contrainte déclarée est détecté et chiffré."""
     pc0 = np.where(IDX.hour < 2, 2.0, np.where(IDX.minute == 30, 40.0, 10.0))  # zone interdite + changements trop rapides
     e = entrees(**{"MILIEU-PC0-PROG": pc0, "HAUT-POMP-PC0-PROG": 50.0, "BAS-PC0-PROG": 2.0})
     per = Period(IDX[0], 48)
@@ -129,6 +141,7 @@ def test_depassements():
 
 
 def test_consigne_hors_abaque():
+    """Consigne au-delà de l'abaque : puissance maximale de l'abaque."""
     out, _ = simu(entrees(**{"BAS-PC0-PROG": 50.0}))  # abaque BAS : 30 MW max
     assert out["BAS-PC0"].max() == 30.0
 
@@ -151,6 +164,7 @@ def test_retenue_jamais_negative():
 
 
 def test_chute_nulle_ou_hors_table():
+    """Pas de chute, pas de puissance ; sous la table, CE proportionnel à H."""
     u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300)
     assert u.p_de(100, 300, 300) == 0 and u.p_de(100, 290, 300) == 0 and u.q_de(50, 300, 300) == 0
     assert u.p_de(100, 345, 300) / 100 == pytest.approx(0.75 * 45 / 90)  # sous la table : CE ∝ H
@@ -166,6 +180,7 @@ def test_puissance_maximale_avec_pertes():
 
 
 def test_calage():
+    """Le calage retrouve τ et Pe d'un débit aval construit avec ces valeurs."""
     rng = np.random.default_rng(0)
     q_amont = 100 + 50 * (rng.random(300) > 0.7)
     q_aval = np.convolve(q_amont, Bief("", "", 3600, 20).reponse(600))[:300]
@@ -174,12 +189,14 @@ def test_calage():
 
 
 def test_pompe_ne_vide_pas_la_retenue_basse():
+    """La pompe ne prend pas plus que l'eau disponible dans la retenue basse."""
     e = entrees(**{"HAUT-POMP-PC0-PROG": 200.0, "MILIEU-PAF": 0.0, "HAUT-PC0-PROG": 0.0})
     out, _ = simu(e)
     assert out["MILIEU-VOL"].min() >= -1 and out["HAUT-POMP-QGEN"].iloc[-1] < out["HAUT-POMP-QGEN"].iloc[0]
 
 
 def test_deversoir_stable_a_grand_pas():
+    """Déversoir implicite : pas d'oscillation au pas d'1 h, sortie = entrée en régime établi."""
     v = vallee_fictive()
     v.reservoirs["MILIEU"].q_dev = np.array([0, 3000.0])  # gros déversoir, petite retenue, pas d'1 h
     out, _ = run_time_series(v, Period(IDX[0], 12, 3600), entrees(**{"MILIEU-PAF": 500.0}), Etat(ETAT.vol | {"MILIEU": 3.6e6}))
@@ -199,6 +216,7 @@ def test_entrees_plus_fines_moyennees():
 
 
 def test_erreurs_explicites():
+    """Entrées manquantes, source inconnue, autre pas de temps, nom de retenue faux : erreur claire."""
     with pytest.raises(ValueError, match="commencent trop tard"):
         run_time_series(vallee_fictive(), Period(IDX[0] - pd.Timedelta("1h"), 4), entrees(), ETAT)
     v = vallee_fictive()
@@ -217,12 +235,14 @@ def test_erreurs_explicites():
 
 
 def test_ordre():
+    """Ordre de calcul amont → aval."""
     assert vallee_fictive().ordre() == ["HAUT", "MILIEU", "BAS"]
 
 
 # --- Groupes discrets, pompe à vitesse fixe, débit max selon la chute, retenue longue, vannes, célérité variable ---
 
 def groupes():
+    """Usine de 3 groupes de 10 à 40 MW (minimum technique 10 MW)."""
     return UsineCtrl(Usine("U", "R", pc0=[0, 10, 40], q=[0, 40, 200], n_groupes=3, p_min=10.0), 1800)
 
 
@@ -237,6 +257,7 @@ def test_groupes_discrets():
 
 
 def test_groupes_debit_impose():
+    """Débit imposé : nombre de groupes qui produit le plus, aucun sous son minimum."""
     u = groupes()
     assert u.step(q=30.0)["U-QGEN"] == 0  # 30 m³/s : un groupe ne ferait que 7,5 MW, sous son minimum
     o = u.step(q=100.0)
@@ -255,6 +276,7 @@ def test_pompe_vitesse_fixe():
 
 
 def test_debit_max_selon_chute():
+    """À faible chute, le débit max d'un groupe baisse."""
     u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300, q_max=200, h_qmax=[90, 130], qmax_h=[100, 200])
     o = UsineCtrl(u, 1800).step(400, 300, pc0=500.0)  # chute 100 m : 125 m³/s au plus
     assert o["U-QGEN"] == pytest.approx(125)

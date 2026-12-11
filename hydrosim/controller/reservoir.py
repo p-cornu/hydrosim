@@ -8,12 +8,14 @@ class ReservoirCtrl(Controller):
     """Fait évoluer le volume d'une retenue, pas après pas."""
 
     def __init__(self, element, dt, vol_init, q_am_init=0.0):
+        """vol_init : volume initial (m³) ; q_am_init : débit rendu à l'aval au pas précédent (m³/s)."""
         super().__init__(element, dt)
         self.V = vol_init
         self.q_am = q_am_init  # débit rendu à l'aval au dernier pas (cote d'une retenue longue)
 
     @property
     def z(self):
+        """Cote actuelle (m NGF), selon le volume et le débit traversant."""
         return float(self.el.cote_de(self.V, self.q_am))
 
     def step(self, q_in, q_gen, q_bar=0.0, q_out=0.0, z_consigne=None):
