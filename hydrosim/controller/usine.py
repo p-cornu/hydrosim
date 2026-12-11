@@ -50,13 +50,9 @@ class UsineCtrl(Controller):
             p1 = el.p_de(q1, z_amont, z_aval, 1)
             n = min(round(pc0 / p1), el.n_groupes) if p1 > 0 else 0
             return n, n * q1
-        meilleur = (pc0, 0.0, 0)  # (écart à la consigne, débit, groupes) : arrêt
-        for n in range(1, el.n_groupes + 1):
-            q = self._borne_q(el.q_de(max(pc0, n * el.p_min), z_amont, z_aval, n), n, z_amont, z_aval)
-            p = el.p_de(q, z_amont, z_aval, n)
-            if p >= n * el.p_min - 1e-9 and (abs(p - pc0), q) < meilleur[:2]:
-                meilleur = (abs(p - pc0), q, n)
-        return meilleur[2], meilleur[1]
+        options = self._options(lambda n: el.q_de(max(pc0, n * el.p_min), z_amont, z_aval, n), z_amont, z_aval)
+        n, q, _ = min(options, key=lambda o: (abs(o[2] - pc0), o[1]))  # au plus près de la consigne, à débit minimal
+        return n, q
 
     def _groupes_pour(self, q, z_amont, z_aval):
         """(nombre de groupes, débit total ≤ q) pour un débit imposé, ex. retenue trop basse ou consigne en débit."""
@@ -65,15 +61,20 @@ class UsineCtrl(Controller):
             q1 = el.q_groupe(z_amont, z_aval)
             n = min(math.floor(q / q1 + 1e-9), el.n_groupes) if q1 > 0 else 0
             return n, n * q1
-        meilleur = (0.0, 0, 0.0)  # (puissance, groupes, débit) : la plus forte puissance pour cette eau
-        for n in range(1, el.n_groupes + 1):
-            qn = self._borne_q(q, n, z_amont, z_aval)
-            p = el.p_de(qn, z_amont, z_aval, n)
-            if p >= n * el.p_min - 1e-9 and p > meilleur[0] + 1e-9:
-                meilleur = (p, n, qn)
-        return meilleur[1], meilleur[2]
+        meilleur, *options = self._options(lambda n: q, z_amont, z_aval)
+        for o in options:  # la plus forte puissance pour cette eau
+            if o[2] > meilleur[2] + 1e-9:
+                meilleur = o
+        return meilleur[0], meilleur[1]
 
-    def _borne_q(self, q, n, z_amont, z_aval):
-        """Débit q (m³/s) ramené au maximum de n groupes à la chute du moment."""
-        qm = self.el.qmax(z_amont, z_aval)
-        return q if qm is None else min(q, n * qm)
+    def _options(self, q_voulu, z_amont, z_aval):
+        """[(groupes, débit, puissance)] : l'arrêt, puis n = 1…n_groupes avec le débit q_voulu(n) ramené au maximum
+        de n groupes à la chute du moment ; une option qui ferait tourner un groupe sous son minimum est écartée."""
+        el, qm = self.el, self.el.qmax(z_amont, z_aval)
+        options = [(0, 0.0, 0.0)]
+        for n in range(1, el.n_groupes + 1):
+            q = q_voulu(n) if qm is None else min(q_voulu(n), n * qm)
+            p = el.p_de(q, z_amont, z_aval, n)
+            if p >= n * el.p_min - 1e-9:
+                options.append((n, q, p))
+        return options

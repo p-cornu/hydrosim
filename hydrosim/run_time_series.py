@@ -28,6 +28,7 @@ class Simulation:
         self.res = {r: ReservoirCtrl(el, dt, etat.vol[r], etat.q.get(f"{r}-QOUT-AM", 0.0)) for r, el in vallee.reservoirs.items()}
         self.usi = {u: UsineCtrl(el, dt, etat.pc0.get(u)) for u, el in vallee.usines.items()}
         self.bie = [BiefCtrl(b, dt, etat.hist.get(f"{b.source}>{b.aval}"), etat.q.get(b.source, 0.0)) for b in vallee.biefs]
+        self.arrivees = {r: [bc for bc in self.bie if bc.el.aval == r] for r in self.res}  # biefs qui arrivent dans r
         self.pompes = [u for u, el in vallee.usines.items() if isinstance(el, Pompe)]
         self.turbines = {r: [u for u, el in vallee.usines.items() if el.reservoir == r and u not in self.pompes] for r in self.res}
         self.ordre = vallee.ordre()  # retenues de l'amont vers l'aval
@@ -37,28 +38,28 @@ class Simulation:
         self.z = {r: rc.z for r, rc in self.res.items()}               # cotes en début de pas
         self.q_in = {r: e.get(f"{r}-PAF", 0.0) for r in self.res}      # apports, + biefs et pompes
         self.q_out = {r: e.get(f"{r}-QOUT", 0.0) for r in self.res}    # prélèvements imposés, + pompages
+        self.q_bar = {r: e.get(f"{r}-QBAR", 0.0) for r in self.res}    # déversés imposés
         out = {}
         for p in self.pompes:
             out |= self._pomper(p, e)
         for r in self.ordre:
-            for bc in self.bie:
-                if bc.el.aval == r:  # débit amont calculé plus haut dans la vallée, sinon donné en entrée
-                    self.q_in[r] += bc.step(out.get(bc.el.source, e.get(bc.el.source, 0.0)))
+            for bc in self.arrivees[r]:  # débit amont calculé plus haut dans la vallée, sinon donné en entrée
+                self.q_in[r] += bc.step(out.get(bc.el.source, e.get(bc.el.source, 0.0)))
             out |= self._turbiner(r, e)
             q_gen = sum(out[f"{u}-QGEN"] for u in self.turbines[r])
-            out |= self.res[r].step(self.q_in[r], q_gen, e.get(f"{r}-QBAR", 0.0), self.q_out[r], e.get(f"{r}-COT-CONS"))
+            out |= self.res[r].step(self.q_in[r], q_gen, self.q_bar[r], self.q_out[r], e.get(f"{r}-COT-CONS"))
         return out
 
-    def _dispo(self, r, e):
+    def _dispo(self, r):
         """Débit que la retenue r peut encore lâcher ce pas sans descendre sous vol_min (m³/s)."""
-        return self.res[r].turbinable(self.q_in[r], e.get(f"{r}-QBAR", 0.0), self.q_out[r])
+        return self.res[r].turbinable(self.q_in[r], self.q_bar[r], self.q_out[r])
 
     def _pomper(self, p, e):
         """La pompe suit sa consigne, sans prendre l'eau sous vol_min en bas ; l'eau passe de bas en haut."""
         el, uc = self.v.usines[p], self.usi[p]
         haut, bas = el.destination, el.reservoir
         out = uc.step(self.z[haut], self.z[bas], **consigne(e, p))
-        if out[f"{p}-QGEN"] > (dispo := self._dispo(bas, e)):
+        if out[f"{p}-QGEN"] > (dispo := self._dispo(bas)):
             out = uc.step(self.z[haut], self.z[bas], q=dispo)
         self.q_out[bas] += out[f"{p}-QGEN"]
         self.q_in[haut] += out[f"{p}-QGEN"]
@@ -71,7 +72,7 @@ class Simulation:
         for u in self.turbines[r]:
             out |= self.usi[u].step(self.z[r], z_aval[u], **consigne(e, u))
         q_gen = sum(out[f"{u}-QGEN"] for u in self.turbines[r])
-        if q_gen > (dispo := self._dispo(r, e)):  # un groupe peut alors s'arrêter (sous son minimum)
+        if q_gen > (dispo := self._dispo(r)):  # un groupe peut alors s'arrêter (sous son minimum)
             for u in self.turbines[r]:
                 out |= self.usi[u].step(self.z[r], z_aval[u], q=out[f"{u}-QGEN"] * dispo / q_gen)
         return out

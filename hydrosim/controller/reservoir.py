@@ -30,10 +30,9 @@ class ReservoirCtrl(Controller):
         - sous vol_min, on ne peut plus turbiner : le débit turbiné est réduit ;
         - au-dessus de vol_max, l'eau en trop déborde vers l'aval (ajoutée à QBAR).
         """
-        n, dt = self.el.nom, self.dt
+        el, n, dt = self.el, self.el.nom, self.dt
         q_in, q_bar, q_out, dispo = self._limiter(q_in, q_bar, q_out)
         q_turb = min(q_gen, dispo)
-        el = self.el
         if el.deversoir == "seuil" and el.z_dev is not None:
             q_bar += self._deversoir(q_in - q_turb - q_bar - q_out)
         elif el.deversoir == "vannes":
@@ -44,11 +43,10 @@ class ReservoirCtrl(Controller):
             if el.q_vannes_max is not None:
                 q_bar = min(q_bar, el.q_vannes_max)
         self.V = bilan_volume(self.V, dt, q_in, q_turb + q_bar + q_out)
-        debord = max(self.V - self.el.vol_max, 0.0) / dt
+        debord = max(self.V - el.vol_max, 0.0) / dt
         self.V -= debord * dt
         self.q_am = q_turb + q_bar + debord
-        return {f"{n}-QIN": q_in, f"{n}-QTURB": q_turb, f"{n}-QBAR": q_bar + debord,
-                f"{n}-QOUT-AM": q_turb + q_bar + debord,
+        return {f"{n}-QIN": q_in, f"{n}-QTURB": q_turb, f"{n}-QBAR": q_bar + debord, f"{n}-QOUT-AM": self.q_am,
                 f"{n}-QOUT": q_out, f"{n}-VOL": self.V, f"{n}-COT": self.z}
 
     def turbinable(self, q_in, q_bar=0.0, q_out=0.0):
