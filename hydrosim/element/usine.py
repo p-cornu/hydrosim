@@ -101,9 +101,8 @@ class Usine:
         ce0 = self._ce(h0, 0.0)
         if ce0 <= 0:
             return 0.0  # pas de chute : la machine ne produit rien
-        qm = self.qmax(z_amont, z_aval)
-        turbine_avec_pertes = self.k_pertes > 0 and not isinstance(self, Pompe)
-        q_lim = n * qm if qm is not None else (np.sqrt(h0 / self.k_pertes) if turbine_avec_pertes else 4 * p / ce0)
+        qm, q0 = self.qmax(z_amont, z_aval), self._q_chute_nulle(h0)
+        q_lim = n * qm if qm is not None else (q0 if q0 is not None else 4 * p / ce0)
         grille = np.linspace(0, q_lim, 201)
         q_pmax = grille[np.argmax([self.p_de(q, z_amont, z_aval, n) for q in grille])]
         if self.p_de(q_pmax, z_amont, z_aval, n) <= p:
@@ -113,6 +112,10 @@ class Usine:
             q = (bas + haut) / 2
             bas, haut = (q, haut) if self.p_de(q, z_amont, z_aval, n) < p else (bas, q)
         return float((bas + haut) / 2)
+
+    def _q_chute_nulle(self, h0):
+        """Débit où les pertes de charge annulent la chute (Hn = h0 − k·Q² = 0) ; None sans pertes."""
+        return float(np.sqrt(h0 / self.k_pertes)) if self.k_pertes > 0 else None
 
     def p_de(self, q, z_amont=None, z_aval=None, n=1):
         """Puissance de n groupes qui se partagent le débit total q (chacun turbine q/n)."""
@@ -149,6 +152,10 @@ class Pompe(Usine):
     def q_groupe(self, z_amont, z_aval):
         """Débit d'un groupe à vitesse fixe, lu sur sa courbe Q(H)."""
         return max(float(np.interp(z_amont - z_aval, self.h_pompe, self.q_pompe)), 0.0)
+
+    def _q_chute_nulle(self, h0):
+        """Pompe : les pertes s'ajoutent à la hauteur à franchir, elles ne l'annulent jamais."""
+        return None
 
     def chute(self, z_amont, z_aval, q):
         """Hauteur à franchir H = Z_haut − Z_bas + k·Q² (m) ; z_amont : cote haute, z_aval : cote basse (m NGF)."""
