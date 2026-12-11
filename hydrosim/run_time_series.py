@@ -38,7 +38,7 @@ class Simulation:
         self.z = {r: rc.z for r, rc in self.res.items()}               # cotes en début de pas
         self.q_in = {r: e.get(f"{r}-PAF", 0.0) for r in self.res}      # apports, + biefs et pompes
         self.q_out = {r: e.get(f"{r}-QOUT", 0.0) for r in self.res}    # prélèvements imposés, + pompages
-        self.q_bar = {r: e.get(f"{r}-QBAR", 0.0) for r in self.res}    # déversés imposés
+        self.q_bar = {r: e.get(f"{r}-QBAR", 0.0) for r in self.res}    # débits au barrage imposés (hors usine)
         out = {}
         for p in self.pompes:
             out |= self._pomper(p, e)
