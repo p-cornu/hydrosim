@@ -5,6 +5,7 @@ from .controller.bief import BiefCtrl
 from .controller.reservoir import ReservoirCtrl
 from .controller.usine import UsineCtrl
 from .element.usine import Pompe
+from .physique import exiger
 from .vallee import Etat
 
 
@@ -18,9 +19,8 @@ def aligner(entrees: pd.DataFrame, period) -> pd.DataFrame:
     fin = idx[-1] + pd.Timedelta(seconds=period.resolution_s)
     t = entrees.index.union(idx).union([fin])
     v = entrees.reindex(t).ffill().iloc[:-1]
-    if v.loc[idx[0]:].isna().any().any():
-        manque = v.columns[v.loc[idx[0]:].isna().any()].tolist()
-        raise ValueError(f"Entrées absentes sur une partie de la période (commencent trop tard ?) : {manque}")
+    manque = v.columns[v.loc[idx[0]:].isna().any()].tolist()
+    exiger(not manque, f"Entrées absentes sur une partie de la période (commencent trop tard ?) : {manque}")
     duree = np.diff(t.asi8) / 1e9
     pas = np.searchsorted(idx.asi8, t.asi8[:-1], side="right") - 1
     garde = pas >= 0
@@ -40,9 +40,7 @@ def verifier(vallee, entrees: pd.DataFrame, etat: Etat):
     """Refuse avant de simuler ce qui fausserait le résultat sans erreur : nom inconnu (faute de frappe),
     doublon, état initial incomplet, entrée non finie, manquante ou de signe impossible."""
     res, usines = vallee.reservoirs.keys(), vallee.usines
-    def refuse(quoi, noms):
-        if len(noms):
-            raise ValueError(f"{quoi} : {sorted(noms)}")
+    refuse = lambda quoi, noms: exiger(not len(noms), f"{quoi} : {sorted(noms)}")
     retenues = {el.reservoir for el in usines.values()} | {b.aval for b in vallee.biefs}
     retenues |= {el.cote_aval for el in usines.values() if isinstance(el.cote_aval, str)}
     retenues |= {el.destination for el in usines.values() if isinstance(el, Pompe)}
@@ -51,8 +49,7 @@ def verifier(vallee, entrees: pd.DataFrame, etat: Etat):
     refuse("Biefs en double (débit compté deux fois)", {l for l in liens if liens.count(l) > 1})
     refuse("Volume initial manquant (Etat.vol)", res - etat.vol.keys())
     refuse("Volume initial d'une retenue inconnue (Etat.vol)", etat.vol.keys() - res)
-    if not isinstance(entrees.index, pd.DatetimeIndex) or not entrees.index.is_unique:
-        raise ValueError("Entrées : l'index doit être fait de dates, sans doublon")
+    exiger(isinstance(entrees.index, pd.DatetimeIndex) and entrees.index.is_unique, "Entrées : l'index doit être fait de dates, sans doublon")
     connues = {f"{r}-{s}" for r in res for s in ("PAF", "QBAR", "QOUT", "COT-CONS")}
     connues |= {f"{u}-{s}" for u in usines for s in ("PC0-PROG", "PC0", "QGEN")} | {b.source for b in vallee.biefs}
     refuse("Colonnes d'entrée inconnues (faute de frappe ?)", set(entrees.columns) - connues)

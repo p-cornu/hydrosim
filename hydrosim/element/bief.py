@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..physique import hayami, retard_pur, table
+from ..physique import exiger, hayami, retard_pur, table
 
 
 @dataclass
@@ -25,10 +25,8 @@ class Bief:
         nom = f"Bief {self.source}>{self.aval}"
         self.q_tau, self.tau_q = table(f"{nom} τ(Q)", self.q_tau, self.tau_q, positif=True)
         taus = [self.tau_s] if self.q_tau is None else self.tau_q
-        if min(taus) < 0 or self.peclet is not None and self.peclet <= 0:
-            raise ValueError(f"{nom} : τ ≥ 0 et peclet > 0")
-        if self.peclet is not None and min(taus) <= 0:
-            raise ValueError(f"Bief {self.source}>{self.aval} : l'étalement (peclet) demande un temps de trajet > 0")
+        exiger(min(taus) >= 0 and (self.peclet is None or self.peclet > 0), f"{nom} : τ ≥ 0 et peclet > 0")
+        exiger(self.peclet is None or min(taus) > 0, f"{nom} : l'étalement (peclet) demande un temps de trajet > 0")
 
     def tau(self, q=0.0):
         """Temps de trajet τ (s) pour un débit amont q (m³/s)."""

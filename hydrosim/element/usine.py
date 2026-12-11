@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..physique import chute_nette, interp2, puissance, table
+from ..physique import chute_nette, exiger, interp2, puissance, table
 
 
 @dataclass
@@ -49,22 +49,19 @@ class Usine:
             self.q_ce, _ = table(f"{n} CE(q_ce)", self.q_ce, self.ce.T)
         self.tarage_q, self.tarage_z = table(f"{n} tarage", self.tarage_q, self.tarage_z)
         self.h_qmax, self.qmax_h = table(f"{n} qmax(h)", self.h_qmax, self.qmax_h, positif=True)
-        if self.cote_aval is not None and not isinstance(self.cote_aval, str) and not np.isfinite(self.cote_aval):
-            raise ValueError(f"{n} : cote_aval doit être un nombre fini ou le nom d'une retenue")
-        if self.ce is None and self.pc0 is None:
-            raise ValueError(f"{n} : il faut une courbe P/Q ou une courbe CE")
-        if self.chute_variable and type(self) is Usine and self.cote_aval is None and self.tarage_q is None:
-            raise ValueError(f"{n} : chute variable sans niveau aval (cote_aval ou tarage)")
-        if not (self.n_groupes >= 1 and int(self.n_groupes) == self.n_groupes and self.k_pertes >= 0 and self.p_min >= 0):
-            raise ValueError(f"{n} : il faut n_groupes entier ≥ 1, k_pertes ≥ 0, p_min ≥ 0")
+        za = self.cote_aval
+        exiger(za is None or isinstance(za, str) or np.isfinite(za), f"{n} : cote_aval doit être un nombre fini ou le nom d'une retenue")
+        exiger(self.ce is not None or self.pc0 is not None, f"{n} : il faut une courbe P/Q ou une courbe CE")
+        exiger(not self.chute_variable or type(self) is not Usine or za is not None or self.tarage_q is not None,
+               f"{n} : chute variable sans niveau aval (cote_aval ou tarage)")
+        exiger(self.n_groupes >= 1 and int(self.n_groupes) == self.n_groupes, f"{n} : n_groupes entier ≥ 1")
+        exiger(self.k_pertes >= 0 and self.p_min >= 0, f"{n} : k_pertes ≥ 0 et p_min ≥ 0")
+        exiger(all(x is None or x > 0 for x in (self.p_max, self.q_max, self.vitesse_max)), f"{n} : p_max, q_max, vitesse_max > 0")
         self.n_groupes = int(self.n_groupes)  # 2.0 ou np.int64(2) lus dans un fichier → 2
-        if any(x is not None and x <= 0 for x in (self.p_max, self.q_max, self.vitesse_max)):
-            raise ValueError(f"{n} : p_max, q_max et vitesse_max doivent être > 0")
         if not self.chute_variable:
             self.p_max = self.pc0[-1] if self.p_max is None else min(self.p_max, self.pc0[-1])
             self.q_max = self.q[-1] if self.q_max is None else min(self.q_max, self.q[-1])
-        if self.p_max is not None and self.p_min > self.p_max:
-            raise ValueError(f"{n} : p_min > p_max")
+        exiger(self.p_max is None or self.p_min <= self.p_max, f"{n} : p_min > p_max")
 
     @property
     def chute_variable(self) -> bool:
@@ -141,8 +138,7 @@ class Pompe(Usine):
     def __post_init__(self):
         """Comme Usine, plus la destination et la courbe Q(H) d'une pompe à vitesse fixe."""
         super().__post_init__()
-        if self.destination is None:
-            raise ValueError(f"{self.nom} : pompe sans retenue de destination")
+        exiger(self.destination is not None, f"{self.nom} : pompe sans retenue de destination")
         self.h_pompe, self.q_pompe = table(f"{self.nom} Q(H) pompe", self.h_pompe, self.q_pompe, positif=True)
 
     @property

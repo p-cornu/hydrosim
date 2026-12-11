@@ -1,5 +1,7 @@
 import numpy as np
 
+from ..physique import exiger
+
 from .base import Controller
 
 
@@ -14,8 +16,7 @@ class BiefCtrl(Controller):
         """hist : historique repris d'un Etat (m³/s) ; sinon débit q_init (m³/s) sur tout l'historique."""
         super().__init__(element, dt)
         n = element.longueur(dt)
-        if hist is not None and len(hist) != n:
-            raise ValueError(f"Historique du bief {element.source}>{element.aval} incompatible : autre pas de temps ?")
+        exiger(hist is None or len(hist) == n, f"Historique du bief {element.source}>{element.aval} incompatible : autre pas de temps ?")
         self.hist = np.full(n, float(q_init)) if hist is None else np.asarray(hist, float)  # hist[k] = Q(t − k·dt)
         self.w = element.reponse(dt) if element.q_tau is None else None
         self._cache = {}

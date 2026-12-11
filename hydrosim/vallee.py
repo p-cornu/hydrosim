@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from .element.usine import Pompe
+from .physique import exiger
 
 
 @dataclass
@@ -26,8 +27,7 @@ class Vallee:
         ordre = []
         while len(ordre) < len(amont):
             prets = [r for r, a in amont.items() if r not in ordre and a <= set(ordre)]
-            if not prets:
-                raise ValueError(f"Boucle dans la vallée : {set(amont) - set(ordre)}")
+            exiger(prets, f"Boucle dans la vallée : {set(amont) - set(ordre)}")
             ordre += sorted(prets)
         return ordre
 
@@ -42,8 +42,8 @@ class Period:
     def __post_init__(self):
         """Convertit start en pd.Timestamp ; refuse un nombre de pas < 1 ou un pas de temps ≤ 0."""
         self.start = pd.Timestamp(self.start)
-        if not (int(self.nb_pas) == self.nb_pas >= 1 and self.resolution_s > 0):
-            raise ValueError(f"Period : il faut nb_pas entier ≥ 1 et resolution_s > 0 (reçu {self.nb_pas}, {self.resolution_s})")
+        exiger(int(self.nb_pas) == self.nb_pas >= 1 and self.resolution_s > 0,
+               f"Period : il faut nb_pas entier ≥ 1 et resolution_s > 0 (reçu {self.nb_pas}, {self.resolution_s})")
         self.nb_pas = int(self.nb_pas)
 
     @property

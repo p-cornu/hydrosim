@@ -33,6 +33,12 @@ def interp2(x, y, xs, ys, table):
     return np.interp(x, xs, lignes)
 
 
+def exiger(condition, message):
+    """Lève ValueError(message) si la condition est fausse : un contrôle de saisie par ligne."""
+    if not condition:
+        raise ValueError(message)
+
+
 def table(nom, x, y, monte=False, positif=False):
     """Vérifie une table y = f(x) avant interpolation (np.interp ne contrôle rien : table mal rangée = résultat faux).
 
@@ -42,17 +48,12 @@ def table(nom, x, y, monte=False, positif=False):
     """
     if x is None and y is None:
         return None, None
-    if x is None or y is None:
-        raise ValueError(f"{nom} : table incomplète (abscisses ou valeurs manquantes)")
+    exiger(x is not None and y is not None, f"{nom} : table incomplète (abscisses ou valeurs manquantes)")
     x, y = np.asarray(x, float), np.asarray(y, float)
-    if x.ndim != 1 or len(x) < 2 or y.ndim not in (1, 2) or len(y) != len(x):
-        raise ValueError(f"{nom} : {x.size} abscisses pour une table de forme {y.shape}")
-    if np.isnan(x).any() or np.isnan(y).any():
-        raise ValueError(f"{nom} : valeur manquante (NaN)")
-    if np.any(np.diff(x) <= 0) or monte and np.any(np.diff(y, axis=0) <= 0):
-        raise ValueError(f"{nom} : table mal rangée (doit être strictement croissante)")
-    if positif and np.any(y < 0):
-        raise ValueError(f"{nom} : valeurs négatives")
+    exiger(x.ndim == 1 and len(x) >= 2 and y.ndim in (1, 2) and len(y) == len(x), f"{nom} : {x.size} abscisses pour une table de forme {y.shape}")
+    exiger(not (np.isnan(x).any() or np.isnan(y).any()), f"{nom} : valeur manquante (NaN)")
+    exiger(np.all(np.diff(x) > 0) and (not monte or np.all(np.diff(y, axis=0) > 0)), f"{nom} : table mal rangée (doit être strictement croissante)")
+    exiger(not positif or np.all(y >= 0), f"{nom} : valeurs négatives")
     return x, y
 
 

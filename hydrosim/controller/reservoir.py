@@ -1,6 +1,6 @@
 import math
 
-from ..physique import bilan_volume
+from ..physique import bilan_volume, exiger
 from .base import Controller
 
 
@@ -10,8 +10,7 @@ class ReservoirCtrl(Controller):
     def __init__(self, element, dt, vol_init, q_am_init=0.0):
         """vol_init : volume initial (m³) ; q_am_init : débit rendu à l'aval au pas précédent (m³/s)."""
         super().__init__(element, dt)
-        if not element.vol[0] <= vol_init <= element.vol[-1]:
-            raise ValueError(f"{element.nom} : vol_init hors de la table cote-volume")
+        exiger(element.vol[0] <= vol_init <= element.vol[-1], f"{element.nom} : vol_init hors de la table cote-volume")
         self.V = vol_init
         self.q_am = q_am_init  # débit rendu à l'aval au dernier pas (cote d'une retenue longue)
 
