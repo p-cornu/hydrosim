@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..physique import interp2
+from ..physique import interp2, table
 
 
 @dataclass
@@ -34,14 +34,20 @@ class Reservoir:
     q_vannes_max: float | None = None  # m³/s
 
     def __post_init__(self):
-        """Vérifie l'option de déversoir, convertit les tables, fixe vol_min et vol_max par défaut."""
+        """Vérifie les tables et les bornes (voir physique.table), fixe vol_min et vol_max par défaut."""
+        n = self.nom
         if self.deversoir not in ("seuil", "vannes"):
-            raise ValueError(f"{self.nom} : deversoir = 'seuil' ou 'vannes', pas {self.deversoir!r}")
-        self.vol, self.cote = np.asarray(self.vol, float), np.asarray(self.cote, float)
-        if self.q_cote is not None:
-            self.q_cote = np.asarray(self.q_cote, float)
+            raise ValueError(f"{n} : deversoir = 'seuil' ou 'vannes', pas {self.deversoir!r}")
+        self.vol, self.cote = table(f"{n} cote(vol)", self.vol, self.cote, monte=True)
+        if self.cote.ndim == 2:
+            self.q_cote, _ = table(f"{n} cote(q_cote)", self.q_cote, self.cote.T)
+        self.z_dev, self.q_dev = table(f"{n} déversoir", self.z_dev, self.q_dev, positif=True)
         self.vol_min = self.vol[0] if self.vol_min is None else self.vol_min
         self.vol_max = self.vol[-1] if self.vol_max is None else self.vol_max
+        if not self.vol[0] <= self.vol_min < self.vol_max <= self.vol[-1]:
+            raise ValueError(f"{n} : il faut vol[0] ≤ vol_min < vol_max ≤ vol[-1]")
+        if self.q_vannes_max is not None and self.q_vannes_max < 0:
+            raise ValueError(f"{n} : q_vannes_max < 0")
 
     def cote_de(self, v, q=0.0):
         """Cote au barrage pour le volume v et le débit traversant q."""

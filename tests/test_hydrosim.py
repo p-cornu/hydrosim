@@ -336,3 +336,93 @@ def test_create_options():
     create_reservoir(v, "R", [0, 1e6], [100, 110], deversoir="vannes", z_consigne=105.0, q_cote=None)
     create_bief(v, "A-QGEN", "R", peclet=10, q_tau=[0, 100], tau_q=[3600, 1800])
     assert v.reservoirs["R"].z_consigne == 105 and v.biefs[0].tau(100) == 1800
+
+
+
+# Tables de chaque élément : (constructeur, arguments valides, abscisses, valeurs, monte, positif).
+U = dict(nom="U", reservoir="R", h=[90, 110, 130], ce=[0.75, 0.9, 1.05], cote_aval=300)
+TABLES = [
+    (Reservoir, dict(nom="R", vol=[0, 1e6, 2e6], cote=[300, 305, 310]), "vol", "cote", True, False),
+    (Reservoir, dict(nom="R", vol=[0, 1e6, 2e6], cote=[[300, 299, 298], [305, 304, 303], [310, 309, 308]], q_cote=[0, 200, 400]),
+     "q_cote", None, False, False),
+    (Reservoir, dict(nom="R", vol=[0, 1e6, 2e6], cote=[300, 305, 310], z_dev=[308, 309, 310], q_dev=[0, 50, 150]),
+     "z_dev", "q_dev", False, True),
+    (Usine, dict(nom="U", reservoir="R", q=[0, 50, 200], pc0=[0, 10, 40]), "q", "pc0", True, True),
+    (Usine, U, "h", "ce", False, True),
+    (Usine, dict(U, ce=[[0.7, 0.8, 0.8], [0.8, 0.9, 0.9], [1.0, 1.1, 1.1]], q_ce=[20, 100, 200]), "q_ce", None, False, False),
+    (Usine, dict(U, cote_aval=None, tarage_q=[0, 100, 200], tarage_z=[300, 301, 302]), "tarage_q", "tarage_z", False, False),
+    (Usine, dict(U, h_qmax=[90, 110, 130], qmax_h=[100, 150, 200]), "h_qmax", "qmax_h", False, True),
+    (Pompe, dict(U, destination="H", h_pompe=[90, 110, 130], q_pompe=[60, 50, 40]), "h_pompe", "q_pompe", False, True),
+    (Bief, dict(source="A-QGEN", aval="B", q_tau=[0, 100, 300], tau_q=[3600, 2700, 1800]), "q_tau", "tau_q", False, True),
+]
+
+
+def _defauts(kw, x, y, monte, positif):
+    """Toutes les façons de casser la table (x, y) : mal rangée, doublon, longueur, NaN, incomplète, sens, signe."""
+    xs = np.asarray(kw[x], float)
+    yield dict(kw, **{x: xs[::-1]})                       # abscisses à l'envers
+    yield dict(kw, **{x: xs[[1, 0, 2]]})                  # abscisses mal rangées
+    yield dict(kw, **{x: xs[[0, 0, 2]]})                  # doublon
+    yield dict(kw, **{x: xs[:2]})                         # longueur différente
+    yield dict(kw, **{x: np.r_[xs[:2], np.nan]})          # NaN
+    if y is None:
+        return
+    ys = np.asarray(kw[y], float)
+    yield dict(kw, **{y: None})                           # table incomplète
+    yield dict(kw, **{y: np.r_[ys[:2], np.nan]})          # NaN dans les valeurs
+    if monte:
+        yield dict(kw, **{y: ys[::-1]})                   # valeurs qui descendent
+        yield dict(kw, **{y: ys[[0, 0, 2]]})              # palier
+    if positif:
+        yield dict(kw, **{y: -ys - 1})                    # valeurs négatives
+
+
+CAS = [(c, kw, d) for c, kw, x, y, m, p in TABLES for d in _defauts(kw, x, y, m, p)]
+
+
+@pytest.mark.parametrize("cls, kw", [(c, kw) for c, kw, *_ in TABLES])
+def test_tables_valides(cls, kw):
+    """Chaque table de référence est acceptée (sinon les tests de défauts ne prouveraient rien)."""
+    cls(**kw)
+
+
+@pytest.mark.parametrize("cls, kw, casse", CAS)
+def test_tables_refusees(cls, kw, casse):
+    """Chaque défaut de chaque table lève une erreur à la création au lieu d'un résultat faux."""
+    with pytest.raises(ValueError):
+        cls(**casse)
+
+
+R = dict(nom="R", vol=[0, 1e6, 2e6], cote=[300, 305, 310])
+
+
+@pytest.mark.parametrize("cls, kw", [
+    (Reservoir, dict(R, vol_min=3e5, vol_max=2e5)),       # vol_min > vol_max
+    (Reservoir, dict(R, vol_min=-1)),                     # vol_min hors table
+    (Reservoir, dict(R, vol_max=3e6)),                    # vol_max hors table
+    (Reservoir, dict(R, q_vannes_max=-1, deversoir="vannes")),
+    (Reservoir, dict(R, cote=[[300], [305], [310]])),     # cote 2D sans q_cote
+    (Usine, dict(U, n_groupes=0)), (Usine, dict(U, n_groupes=1.5)), (Usine, dict(U, k_pertes=-1e-4)),
+    (Usine, dict(U, p_min=-1)), (Usine, dict(U, p_max=0)), (Usine, dict(U, q_max=-5)),
+    (Usine, dict(U, vitesse_max=0)), (Usine, dict(U, p_max=10, p_min=20)),
+    (Usine, dict(nom="U", reservoir="R", q=[0, 50], pc0=[0, 10], p_min=20)),  # p_min > puissance max de la courbe
+    (Usine, dict(U, ce=[[0.7, 0.8], [0.8, 0.9], [1.0, 1.1]], q_ce=[20, 100, 200])),  # forme 2D ≠ (len h, len q_ce)
+    (Pompe, dict(U)),                                     # pompe sans destination
+    (Bief, dict(source="A", aval="B", tau_s=-1)), (Bief, dict(source="A", aval="B", tau_s=3600, peclet=0)),
+])
+def test_bornes_refusees(cls, kw):
+    """Bornes incohérentes ou physiquement impossibles refusées."""
+    with pytest.raises(ValueError):
+        cls(**kw)
+
+def test_vol_init_hors_table():
+    """Un volume initial hors de la table est refusé."""
+    from hydrosim.controller.reservoir import ReservoirCtrl
+    with pytest.raises(ValueError):
+        ReservoirCtrl(Reservoir("R", [0, 1e6], [300, 310]), 3600, 2e6)
+
+
+@pytest.mark.parametrize("n", [2, 2.0, np.int64(2)])
+def test_n_groupes_lu_dans_un_fichier(n):
+    """n_groupes venant d'un XML ou de numpy (2.0, np.int64) est accepté et converti en int."""
+    assert Usine(**U, n_groupes=n).n_groupes == 2 and type(Usine(**U, n_groupes=n).n_groupes) is int

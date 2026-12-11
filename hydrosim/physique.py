@@ -33,6 +33,29 @@ def interp2(x, y, xs, ys, table):
     return np.interp(x, xs, lignes)
 
 
+def table(nom, x, y, monte=False, positif=False):
+    """Vérifie une table y = f(x) avant interpolation (np.interp ne contrôle rien : table mal rangée = résultat faux).
+
+    x : abscisses, strictement croissantes ; y : valeurs, 1D (len(x)) ou 2D (len(x), m), sans NaN ;
+    monte : y strictement croissant selon x (table aussi lue à l'envers) ; positif : y ≥ 0.
+    Renvoie (x, y) en tableaux numpy ; (None, None) si aucun des deux n'est donné ; ValueError sinon.
+    """
+    if x is None and y is None:
+        return None, None
+    if x is None or y is None:
+        raise ValueError(f"{nom} : table incomplète (abscisses ou valeurs manquantes)")
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if x.ndim != 1 or len(x) < 2 or y.ndim not in (1, 2) or len(y) != len(x):
+        raise ValueError(f"{nom} : {x.size} abscisses pour une table de forme {y.shape}")
+    if np.isnan(x).any() or np.isnan(y).any():
+        raise ValueError(f"{nom} : valeur manquante (NaN)")
+    if np.any(np.diff(x) <= 0) or monte and np.any(np.diff(y, axis=0) <= 0):
+        raise ValueError(f"{nom} : table mal rangée (doit être strictement croissante)")
+    if positif and np.any(y < 0):
+        raise ValueError(f"{nom} : valeurs négatives")
+    return x, y
+
+
 def puissance(ce, q):
     """Puissance d'une usine : P = CE·Q, avec CE = ρ·g·H·η / 10⁶.
 

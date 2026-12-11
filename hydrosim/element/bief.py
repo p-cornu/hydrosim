@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..physique import hayami, retard_pur
+from ..physique import hayami, retard_pur, table
 
 
 @dataclass
@@ -21,10 +21,12 @@ class Bief:
     tau_q: np.ndarray | None = None  # s
 
     def __post_init__(self):
-        """Convertit les tables en tableaux numpy ; vérifie τ > 0 si un étalement est donné."""
-        if self.q_tau is not None:
-            self.q_tau, self.tau_q = np.asarray(self.q_tau, float), np.asarray(self.tau_q, float)
+        """Vérifie la table τ(Q) (voir physique.table), τ ≥ 0, et τ > 0 et Pe > 0 si un étalement est donné."""
+        nom = f"Bief {self.source}>{self.aval}"
+        self.q_tau, self.tau_q = table(f"{nom} τ(Q)", self.q_tau, self.tau_q, positif=True)
         taus = [self.tau_s] if self.q_tau is None else self.tau_q
+        if min(taus) < 0 or self.peclet is not None and self.peclet <= 0:
+            raise ValueError(f"{nom} : τ ≥ 0 et peclet > 0")
         if self.peclet is not None and min(taus) <= 0:
             raise ValueError(f"Bief {self.source}>{self.aval} : l'étalement (peclet) demande un temps de trajet > 0")
 
