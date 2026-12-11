@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hydrosim import Etat, Period, caler_bief, create_usine, depassements, resume, run_time_series
+from hydrosim import Etat, Period, create_usine, run_time_series
 from hydrosim.controller.bief import BiefCtrl
 from hydrosim.element.bief import Bief
 from hydrosim.controller.usine import UsineCtrl
@@ -120,26 +120,6 @@ def test_reprise():
     pd.testing.assert_frame_equal(pd.concat([a, b]), d1)
 
 
-def test_depassements():
-    """Chaque type de contrainte déclarée est détecté et chiffré."""
-    pc0 = np.where(IDX.hour < 2, 2.0, np.where(IDX.minute == 30, 40.0, 10.0))  # zone interdite + changements trop rapides
-    e = entrees(**{"MILIEU-PC0-PROG": pc0, "HAUT-POMP-PC0-PROG": 50.0, "BAS-PC0-PROG": 2.0})
-    per = Period(IDX[0], 48)
-    out, _ = run_time_series(vallee_fictive(), per, e, ETAT)
-    bornes = vallee_fictive().bornes | {"BAS-COT-MAX": 252.0, "MILIEU-QGEN-MIN": 0.0}
-    d = depassements(out, bornes, per)
-    assert (d["BAS-COT-MAX"] == (out["BAS-COT"] - 252).clip(lower=0)).all()
-    assert (d["MILIEU-QGEN-MIN"] == 0).all()
-    assert d["MILIEU-PC0-INTERDIT"].iloc[:4].eq(1).all() and d["MILIEU-PC0-INTERDIT"].iloc[4:].eq(0).all()
-    assert d["MILIEU-PC0-DUREE-MIN"].sum() > 0
-    both = (out["HAUT-QGEN"] > 0) & (out["HAUT-POMP-QGEN"] > 0)
-    assert both.sum() > 0 and (d["EXCLUSION HAUT-QGEN & HAUT-POMP-QGEN"] == both).all()
-    assert d["BAS-QOUT-AM-VAR-MAX"].max() > 0  # créneaux de ±150 m³/s en 30 min
-    assert d["HAUT-COT-END"].iloc[:-1].eq(0).all()
-    r = resume(d)
-    assert r.loc["MILIEU-PC0-INTERDIT", "nb_pas"] == 4
-
-
 def test_consigne_hors_abaque():
     """Consigne au-delà de l'abaque : puissance maximale de l'abaque."""
     out, _ = simu(entrees(**{"BAS-PC0-PROG": 50.0}))  # abaque BAS : 30 MW max
@@ -177,15 +157,6 @@ def test_puissance_maximale_avec_pertes():
     p_max = max(u.p_de(x, 420, 300) for x in np.linspace(0, 1095, 2000))
     assert u.p_de(q, 420, 300) == pytest.approx(p_max, rel=1e-3)
     assert u.p_de(u.q_de(100, 420, 300), 420, 300) == pytest.approx(100)
-
-
-def test_calage():
-    """Le calage retrouve τ et Pe d'un débit aval construit avec ces valeurs."""
-    rng = np.random.default_rng(0)
-    q_amont = 100 + 50 * (rng.random(300) > 0.7)
-    q_aval = np.convolve(q_amont, Bief("", "", 3600, 20).reponse(600))[:300]
-    tau, pe, rmse = caler_bief(q_amont, q_aval, 600, taus=range(0, 7201, 600))
-    assert (tau, pe) == (3600, 20) and rmse < 1e-9
 
 
 def test_pompe_ne_vide_pas_la_retenue_basse():

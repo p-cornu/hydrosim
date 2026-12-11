@@ -14,7 +14,6 @@ class Vallee:
     reservoirs: dict = field(default_factory=dict)  # nom -> Reservoir
     usines: dict = field(default_factory=dict)      # nom -> Usine ou Pompe
     biefs: list = field(default_factory=list)       # [Bief]
-    bornes: dict = field(default_factory=dict)      # contraintes déclarées, voir bilan.depassements
 
     def calculees(self) -> dict:
         """Variables calculées par la simulation -> réservoir qui les produit (les autres sont des entrées)."""

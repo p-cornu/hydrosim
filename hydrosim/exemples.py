@@ -1,4 +1,4 @@
-"""Vallée FICTIVE à 3 barrages (chiffres inventés, ronds) pour les tests et la démo.
+"""Vallée FICTIVE à 3 barrages (chiffres inventés, ronds) pour les tests.
 
 HAUT (grande retenue, chute variable, pompe depuis MILIEU) → MILIEU (déversoir) → BAS ; affluents sur chaque retenue.
 """
@@ -19,9 +19,4 @@ def vallee_fictive(peclet=None) -> Vallee:
     create_bief(v, "HAUT-QGEN", "MILIEU", tau_s=0)
     create_bief(v, "MILIEU-QGEN", "BAS", tau_s=3600, peclet=peclet)
     create_bief(v, "MILIEU-QBAR", "BAS", tau_s=3600, peclet=peclet)
-    v.bornes = {"HAUT-COT-MIN": 405.0, "HAUT-COT-MAX": 428.0, "HAUT-COT-END": 415.0,
-                "MILIEU-COT-MIN": 302.0, "MILIEU-COT-MAX": 305.5, "BAS-COT-MIN": 251.0, "BAS-COT-MAX": 253.5,
-                "BAS-QOUT-AM-MIN": 10.0, "BAS-QOUT-AM-VAR-MAX": 40.0,  # débit réservé, démodulation (m³/s/h)
-                "MILIEU-PC0-INTERDIT": [(0.5, 5.0)], "MILIEU-PC0-DUREE-MIN": 3600,
-                "EXCLUSION": [("HAUT-QGEN", "HAUT-POMP-QGEN")]}
     return v

@@ -6,7 +6,6 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pandas"]
 
 [project.optional-dependencies]
-demo = ["plotly"]
 dev = ["pytest"]
 
 [build-system]

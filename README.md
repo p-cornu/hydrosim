@@ -11,7 +11,6 @@ hydrosim/
   create.py            # create_reservoir / create_usine / create_pompe / create_bief : tous les paramètres
   vallee.py            # Vallee (ouvrages, ordre amont → aval), Period (horizon), Etat (pour reprendre)
   run_time_series.py   # boucle temporelle (crée un controller par élément)
-  analyse.py           # dépassements des bornes, résumé, calage d'un bief sur mesures, tracé plotly
   exemples.py          # vallée fictive à 3 barrages
 ```
 
@@ -39,35 +38,19 @@ Kyoto University, 1 (1951) 1-16.
 ## Utilisation
 
 ```python
-from hydrosim import Etat, Period, depassements, resume, run_time_series
+from hydrosim import Etat, Period, run_time_series
 from hydrosim.exemples import vallee_fictive
 
 vallee, periode = vallee_fictive(peclet=20), Period("2026-01-01", 288, 300)
 out, etat = run_time_series(vallee, periode, entrees, Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6}))
-ecarts = depassements(out, vallee.bornes, periode)  # contraintes déclarées
-print(resume(ecarts))                               # nb de pas en dépassement, écart max
 ```
-
-## Contraintes déclarées
-
-La simulation n'impose que la physique (volume minimal, débordement, limites des courbes). Les contraintes d'exploitation
-sont déclarées (constantes ou séries) et `depassements` signale leurs violations :
-
-| Clé | Sens |
-|---|---|
-| `<var>-MIN`, `<var>-MAX` | bornes (cotes, volumes, débits, puissances ; `<res>-QOUT-AM-MIN` = débit réservé) |
-| `<var>-VAR-MAX` | variation max par heure (démodulation) |
-| `<var>-END` | cible de fin d'horizon |
-| `<var>-INTERDIT` | zones interdites `[(a, b), …]` |
-| `<var>-DUREE-MIN` | durée min entre deux changements (s) |
-| `EXCLUSION` | paires de variables jamais > 0 ensemble (turbine / pompe) |
 
 `entrees` : DataFrame indexé par le temps ; `<RES>-PAF` (apports), `<USINE>-PC0-PROG` ou `<USINE>-QGEN`
 (consignes), et si besoin `<RES>-QBAR` (vannes), `<RES>-QOUT` imposés, `<RES>-COT-CONS` (cote maintenue par les vannes). Sorties : `<RES>-VOL`, `-COT`, `-QIN`,
 `-QTURB`, `-QBAR`, `-QOUT-AM`, `-QOUT` ; `<USINE>-PC0`, `-QGEN`, `-NB-GROUPES`, `-CHUTE`. `etat` renvoyé permet de reprendre
 exactement là où la simulation s'est arrêtée (même pas de temps).
 
-Installation : `pip install -e ".[dev,demo]"` ; tests : `pytest` ; démo : `python exemples/demo.py`.
+Installation : `pip install -e ".[dev]"` ; tests : `pytest`.
 
 `tests/test_invariants.py` vérifie les lois physiques (volume ≥ 0, bilan de masse, débits et puissances
 bornés, pas de puissance sans chute, aucun groupe sous son minimum…) sur 300 scénarios tirés au hasard,
