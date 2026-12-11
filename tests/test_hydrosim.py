@@ -305,3 +305,12 @@ def test_celerite_variable():
         b = BiefCtrl(Bief("A-QGEN", "B", peclet=pe, q_tau=[0, 300], tau_q=[7200, 1800]), 300)
         q = np.concatenate([rng.uniform(0, 300, 200), np.zeros(200)])
         assert sum(b.step(x) for x in q) == pytest.approx(q.sum())
+
+
+def test_create_options():
+    """Les options passent par les fonctions create_*."""
+    from hydrosim import Vallee, create_bief, create_reservoir
+    v = Vallee()
+    create_reservoir(v, "R", [0, 1e6], [100, 110], deversoir="vannes", z_consigne=105.0, q_cote=None)
+    create_bief(v, "A-QGEN", "R", peclet=10, q_tau=[0, 100], tau_q=[3600, 1800])
+    assert v.reservoirs["R"].z_consigne == 105 and v.biefs[0].tau(100) == 1800
