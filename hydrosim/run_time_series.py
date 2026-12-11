@@ -94,7 +94,7 @@ def consigne(e: pd.Series, u: str) -> dict:
 def aligner(entrees: pd.DataFrame, period) -> pd.DataFrame:
     """Valeur moyenne de chaque entrée sur chaque pas de la simulation.
 
-    Une entrée vaut sa dernière valeur jusqu'à la suivante (comme APP). Si elle change au milieu d'un pas,
+    Une entrée vaut sa dernière valeur jusqu'à la suivante. Si elle change au milieu d'un pas,
     on fait la moyenne pondérée par la durée : les volumes sont conservés (ex. apports 5 min, simulation 30 min).
     """
     debuts = period.index
