@@ -5,7 +5,7 @@ import pytest
 
 from hydrosim import Etat, Period, run_time_series
 from hydrosim.element.usine import Pompe
-from hydrosim.exemples import vallee_fictive
+from vallee_fictive import vallee_fictive
 
 COLS = ["HAUT-PAF", "MILIEU-PAF", "BAS-PAF", "HAUT-PC0-PROG", "HAUT-POMP-PC0-PROG", "MILIEU-PC0-PROG", "BAS-PC0-PROG"]
 

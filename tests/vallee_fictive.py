@@ -2,8 +2,12 @@
 
 HAUT (grande retenue, chute variable, pompe depuis MILIEU) → MILIEU (déversoir) → BAS ; affluents sur chaque retenue.
 """
-from .create import create_bief, create_pompe, create_reservoir, create_usine
-from .vallee import Vallee
+import pandas as pd
+
+from hydrosim import Etat, Period, Vallee, create_bief, create_pompe, create_reservoir, create_usine, run_time_series
+
+IDX = pd.date_range("2026-01-01", periods=48, freq="30min")
+ETAT = Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6})
 
 
 def vallee_fictive(peclet=None) -> Vallee:
@@ -20,3 +24,16 @@ def vallee_fictive(peclet=None) -> Vallee:
     create_bief(v, "MILIEU-QGEN", "BAS", tau_s=3600, peclet=peclet)
     create_bief(v, "MILIEU-QBAR", "BAS", tau_s=3600, peclet=peclet)
     return v
+
+
+def entrees(**consignes):
+    """Entrées de la vallée fictive (apports m³/s, consignes MW), modifiables par mot-clé."""
+    e = {"HAUT-PAF": 60.0, "MILIEU-PAF": 15.0, "BAS-PAF": 5.0, "HAUT-PC0-PROG": 80.0,
+         "HAUT-POMP-PC0-PROG": 0.0, "MILIEU-PC0-PROG": 15.0, "BAS-PC0-PROG": 12.0}
+    return pd.DataFrame(e | consignes, index=IDX)
+
+
+def simu(e=None, etat=ETAT, dt=1800, pe=None, nb=None, v=None, debut=IDX[0]):
+    """Simule v (défaut : vallée fictive d'étalement pe) au pas dt (s) sur nb pas (défaut : 24 h)."""
+    v = vallee_fictive(pe) if v is None else v
+    return run_time_series(v, Period(debut, nb or int(86400 / dt), dt), entrees() if e is None else e, etat)

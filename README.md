@@ -11,7 +11,6 @@ hydrosim/
   create.py            # create_reservoir / create_usine / create_pompe / create_bief : tous les paramètres
   vallee.py            # Vallee (ouvrages, ordre amont → aval), Period (horizon), Etat (pour reprendre)
   run_time_series.py   # boucle temporelle (crée un controller par élément)
-  exemples.py          # vallée fictive à 3 barrages
 ```
 
 ## Équations (code : `hydrosim/physique.py`)
@@ -38,12 +37,17 @@ Kyoto University, 1 (1951) 1-16.
 ## Utilisation
 
 ```python
-from hydrosim import Etat, Period, run_time_series
-from hydrosim.exemples import vallee_fictive
+import pandas as pd
+from hydrosim import Etat, Period, Vallee, create_reservoir, create_usine, run_time_series
 
-vallee, periode = vallee_fictive(peclet=20), Period("2026-01-01", 288, 300)
-out, etat = run_time_series(vallee, periode, entrees, Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6}))
+v = Vallee()
+create_reservoir(v, "R", vol=[0, 1e6, 2e6], cote=[250, 253, 254])
+create_usine(v, "R", pc0=[0, 8, 30], q=[0, 50, 200])
+entrees = pd.DataFrame({"R-PAF": 20.0, "R-PC0-PROG": 4.0}, index=pd.date_range("2026-01-01", periods=48, freq="30min"))
+out, etat = run_time_series(v, Period("2026-01-01", 48, 1800), entrees, Etat({"R": 1e6}))
 ```
+
+Vallée complète (3 retenues, pompe, biefs) : `tests/vallee_fictive.py`.
 
 `entrees` : DataFrame indexé par le temps ; `<RES>-PAF` (apports), `<USINE>-PC0-PROG` ou `<USINE>-QGEN`
 (consignes), et si besoin `<RES>-QBAR` (vannes), `<RES>-QOUT` imposés, `<RES>-COT-CONS` (cote maintenue par les vannes). Sorties : `<RES>-VOL`, `-COT`, `-QIN`,

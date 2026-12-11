@@ -2,33 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hydrosim import Etat, Period, create_usine, run_time_series
+from hydrosim import Etat, Period, Vallee, create_bief, create_reservoir, create_usine
 from hydrosim.controller.bief import BiefCtrl
-from hydrosim.element.bief import Bief
+from hydrosim.controller.reservoir import ReservoirCtrl
 from hydrosim.controller.usine import UsineCtrl
+from hydrosim.element.bief import Bief
 from hydrosim.element.reservoir import Reservoir
 from hydrosim.element.usine import Pompe, Usine
-from hydrosim.exemples import vallee_fictive
+from vallee_fictive import ETAT, IDX, entrees, simu, vallee_fictive
 
-IDX = pd.date_range("2026-01-01", periods=48, freq="30min")
-ETAT = Etat({"HAUT": 150e6, "MILIEU": 2e6, "BAS": 1e6})
-
-
-def entrees(**consignes):
-    """Entrées de la vallée fictive (apports m³/s, consignes MW), modifiables par mot-clé."""
-    e = {"HAUT-PAF": 60.0, "MILIEU-PAF": 15.0, "BAS-PAF": 5.0, "HAUT-PC0-PROG": 80.0,
-         "HAUT-POMP-PC0-PROG": 0.0, "MILIEU-PC0-PROG": 15.0, "BAS-PC0-PROG": 12.0}
-    return pd.DataFrame(e | consignes, index=IDX)
-
-
-def simu_v(v, e=None):
-    """Simule la vallée v sur 24 h au pas de 30 min."""
-    return run_time_series(v, Period(IDX[0], 48), entrees() if e is None else e, ETAT)
-
-
-def simu(e=None, etat=ETAT, dt=1800, pe=None, nb=None):
-    """Simule la vallée fictive (pas dt en s, étalement pe, nb pas)."""
-    return run_time_series(vallee_fictive(pe), Period(IDX[0], nb or int(86400 / dt), dt), entrees() if e is None else e, etat)
+U = dict(nom="U", reservoir="R", h=[90, 110, 130], ce=[0.75, 0.9, 1.05], cote_aval=300)  # usine à chute variable
+U2 = dict(nom="U", reservoir="R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300)          # idem, table à 2 points
 
 
 @pytest.mark.parametrize("tau, dt", [(1800, 1800), (1800, 300), (2700, 1800), (0, 300)])
@@ -94,7 +78,7 @@ def test_vitesse_de_variation():
     v = vallee_fictive()
     v.usines["MILIEU"].vitesse_max = 0.5  # MW/min, soit 15 MW par pas de 30 min
     e = entrees(**{"MILIEU-PC0-PROG": np.where(IDX.hour >= 1, 40.0, 10.0)})
-    out, fin = run_time_series(v, Period(IDX[0], 48), e, ETAT)
+    out, fin = simu(e, v=v)
     assert out["MILIEU-PC0"].iloc[1:5].tolist() == [10.0, 25.0, 40.0, 40.0]
     assert fin.pc0["MILIEU"] == out["MILIEU-PC0"].iloc[-1]  # gardée pour reprendre
 
@@ -116,7 +100,7 @@ def test_reprise():
     """48 pas d'un coup = 24 pas + 24 pas repris depuis l'état sauvegardé."""
     d1, _ = simu(pe=20, dt=300)
     a, etat = simu(pe=20, dt=300, nb=144)
-    b, _ = run_time_series(vallee_fictive(20), Period(IDX[0] + pd.Timedelta("12h"), 144, 300), entrees(), etat)
+    b, _ = simu(etat=etat, pe=20, dt=300, nb=144, debut=IDX[0] + pd.Timedelta("12h"))
     pd.testing.assert_frame_equal(pd.concat([a, b]), d1)
 
 
@@ -131,7 +115,7 @@ def test_limites_machine():
     v = vallee_fictive()
     v.usines["HAUT"].q_max = 300.0
     e = entrees(**{"HAUT-PC0-PROG": 5000.0, "HAUT-POMP-PC0-PROG": -50.0, "MILIEU-PC0-PROG": -10.0})
-    out, _ = run_time_series(v, Period(IDX[0], 4), e, ETAT)
+    out, _ = simu(e, v=v, nb=4)
     assert (out["HAUT-QGEN"] == 300).all() and (out["HAUT-PC0"] < 400).all()
     assert (out[["HAUT-POMP-QGEN", "MILIEU-QGEN", "MILIEU-PC0"]] == 0).all().all()
 
@@ -145,14 +129,14 @@ def test_retenue_jamais_negative():
 
 def test_chute_nulle_ou_hors_table():
     """Pas de chute, pas de puissance ; sous la table, CE proportionnel à H."""
-    u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300)
+    u = Usine(**U2)
     assert u.p_de(100, 300, 300) == 0 and u.p_de(100, 290, 300) == 0 and u.q_de(50, 300, 300) == 0
     assert u.p_de(100, 345, 300) / 100 == pytest.approx(0.75 * 45 / 90)  # sous la table : CE ∝ H
 
 
 def test_puissance_maximale_avec_pertes():
     """Avec pertes de charge, une consigne impossible donne la puissance maximale atteignable, pas 0."""
-    u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300, k_pertes=1e-4)
+    u = Usine(**U2, k_pertes=1e-4)
     q = u.q_de(5000, 420, 300)
     p_max = max(u.p_de(x, 420, 300) for x in np.linspace(0, 1095, 2000))
     assert u.p_de(q, 420, 300) == pytest.approx(p_max, rel=1e-3)
@@ -170,7 +154,7 @@ def test_deversoir_stable_a_grand_pas():
     """Déversoir implicite : pas d'oscillation au pas d'1 h, sortie = entrée en régime établi."""
     v = vallee_fictive()
     v.reservoirs["MILIEU"].q_dev = np.array([0, 3000.0])  # gros déversoir, petite retenue, pas d'1 h
-    out, _ = run_time_series(v, Period(IDX[0], 12, 3600), entrees(**{"MILIEU-PAF": 500.0}), Etat(ETAT.vol | {"MILIEU": 3.6e6}))
+    out, _ = simu(entrees(**{"MILIEU-PAF": 500.0}), Etat(ETAT.vol | {"MILIEU": 3.6e6}), dt=3600, nb=12, v=v)
     assert out["MILIEU-COT"].min() >= 305 - 1e-6  # ne passe pas sous le seuil
     assert out["MILIEU-COT"].iloc[4:].std() < 1e-3  # niveau stable, sans oscillation
     q = out.iloc[-1]
@@ -189,20 +173,20 @@ def test_entrees_plus_fines_moyennees():
 def test_erreurs_explicites():
     """Entrées manquantes, source inconnue, autre pas de temps, nom de retenue faux : erreur claire."""
     with pytest.raises(ValueError, match="commencent trop tard"):
-        run_time_series(vallee_fictive(), Period(IDX[0] - pd.Timedelta("1h"), 4), entrees(), ETAT)
+        simu(nb=4, debut=IDX[0] - pd.Timedelta("1h"))
     v = vallee_fictive()
     v.biefs.append(Bief("AMONT-QGEN", "HAUT", 1800))
     with pytest.raises(ValueError, match="AMONT-QGEN"):
-        run_time_series(v, Period(IDX[0], 4), entrees(), ETAT)
+        simu(v=v, nb=4)
     _, etat = simu(pe=20, dt=300, nb=24)
     with pytest.raises(ValueError, match="autre pas de temps"):
-        run_time_series(vallee_fictive(20), Period(IDX[0] + pd.Timedelta("2h"), 4, 1800), entrees(), etat)
+        simu(etat=etat, pe=20, nb=4, debut=IDX[0] + pd.Timedelta("2h"))
     with pytest.raises(ValueError, match="temps de trajet"):
         Bief("A-QGEN", "B", 0, 20)
     v = vallee_fictive()
     v.usines["HAUT"].cote_aval = "MILEU"
     with pytest.raises(ValueError, match="MILEU"):
-        run_time_series(v, Period(IDX[0], 4), entrees(), ETAT)
+        simu(v=v, nb=4)
 
 
 def test_ordre():
@@ -248,7 +232,7 @@ def test_pompe_vitesse_fixe():
 
 def test_debit_max_selon_chute():
     """À faible chute, le débit max d'un groupe baisse."""
-    u = Usine("U", "R", h=[90, 130], ce=[0.75, 1.05], cote_aval=300, q_max=200, h_qmax=[90, 130], qmax_h=[100, 200])
+    u = Usine(**U2, q_max=200, h_qmax=[90, 130], qmax_h=[100, 200])
     o = UsineCtrl(u, 1800).step(400, 300, pc0=500.0)  # chute 100 m : 125 m³/s au plus
     assert o["U-QGEN"] == pytest.approx(125)
 
@@ -259,7 +243,7 @@ def test_retenue_longue():
     assert r.cote_de(1e6, 0) == 253 and r.cote_de(1e6, 200) == pytest.approx(252.5)
     v = vallee_fictive()
     v.reservoirs["BAS"] = Reservoir("BAS", r.vol, r.cote, vol_min=0.2e6, q_cote=r.q_cote)
-    out, fin = simu_v(v)
+    out, fin = simu(v=v)
     attendu = [r.cote_de(vol, q) for vol, q in zip(out["BAS-VOL"], out["BAS-QOUT-AM"])]
     assert np.allclose(out["BAS-COT"], attendu) and fin.q["BAS-QOUT-AM"] == out["BAS-QOUT-AM"].iloc[-1]
 
@@ -268,17 +252,17 @@ def test_vannes():
     """Vannes pilotées : débit donné en entrée, ou ouverture qui maintient une cote (constante ou variable)."""
     v = vallee_fictive()
     v.reservoirs["MILIEU"].deversoir = "vannes"
-    out, _ = simu_v(v, entrees(**{"MILIEU-QBAR": 20.0}))
+    out, _ = simu(v=v, e=entrees(**{"MILIEU-QBAR": 20.0}))
     assert (out["MILIEU-QBAR"] == 20).all()  # la loi du seuil (z_dev) n'est plus utilisée
     v.reservoirs["MILIEU"].z_consigne = 304.5
     crue = entrees(**{"MILIEU-PAF": 400.0})
-    out, _ = simu_v(v, crue)
+    out, _ = simu(v=v, e=crue)
     assert out["MILIEU-COT"].max() == pytest.approx(304.5) and out["MILIEU-QBAR"].iloc[-1] > 200
     cons = np.where(IDX.hour < 12, 304.5, 304.0)
-    out, _ = simu_v(v, crue.assign(**{"MILIEU-COT-CONS": cons}))
+    out, _ = simu(v=v, e=crue.assign(**{"MILIEU-COT-CONS": cons}))
     assert out["MILIEU-COT"].iloc[-1] == pytest.approx(304.0)  # consigne abaissée à midi
     v.reservoirs["MILIEU"].q_vannes_max = 50.0
-    out, _ = simu_v(v, crue)
+    out, _ = simu(v=v, e=crue)
     sous_vmax = out["MILIEU-VOL"] < v.reservoirs["MILIEU"].vol_max - 1
     assert (out.loc[sous_vmax, "MILIEU-QBAR"] <= 50 + 1e-9).all() and out["MILIEU-COT"].max() > 304.5  # vannes trop petites : ça monte
     assert out["MILIEU-COT"].max() == pytest.approx(306)  # … jusqu'au débordement (vol_max)
@@ -288,10 +272,11 @@ def test_vannes():
 
 def test_celerite_variable():
     """L'onde va plus vite à fort débit ; toute l'eau entrée finit par sortir."""
-    b = BiefCtrl(Bief("A-QGEN", "B", q_tau=[0, 100], tau_q=[3600, 1800]), 1800)
-    sortie = [b.step(q) for q in [100, 0, 0, 0]]
-    assert sortie == [0, 100, 0, 0]  # 100 m³/s : 30 min
-    b = BiefCtrl(Bief("A-QGEN", "B", q_tau=[0, 100], tau_q=[3600, 1800]), 1800)
+    def bief():
+        return BiefCtrl(Bief("A-QGEN", "B", q_tau=[0, 100], tau_q=[3600, 1800]), 1800)
+    b = bief()
+    assert [b.step(q) for q in [100, 0, 0, 0]] == [0, 100, 0, 0]  # 100 m³/s : 30 min
+    b = bief()
     assert [b.step(q) for q in [1e-9, 0, 0, 0]][2] == pytest.approx(1e-9)  # débit faible : 1 h
     rng = np.random.default_rng(0)
     for pe in (None, 10):
@@ -302,16 +287,13 @@ def test_celerite_variable():
 
 def test_create_options():
     """Les options passent par les fonctions create_*."""
-    from hydrosim import Vallee, create_bief, create_reservoir
     v = Vallee()
     create_reservoir(v, "R", [0, 1e6], [100, 110], deversoir="vannes", z_consigne=105.0, q_cote=None)
     create_bief(v, "A-QGEN", "R", peclet=10, q_tau=[0, 100], tau_q=[3600, 1800])
     assert v.reservoirs["R"].z_consigne == 105 and v.biefs[0].tau(100) == 1800
 
 
-
 # Tables de chaque élément : (constructeur, arguments valides, abscisses, valeurs, monte, positif).
-U = dict(nom="U", reservoir="R", h=[90, 110, 130], ce=[0.75, 0.9, 1.05], cote_aval=300)
 TABLES = [
     (Reservoir, dict(nom="R", vol=[0, 1e6, 2e6], cote=[300, 305, 310]), "vol", "cote", True, False),
     (Reservoir, dict(nom="R", vol=[0, 1e6, 2e6], cote=[[300, 299, 298], [305, 304, 303], [310, 309, 308]], q_cote=[0, 200, 400]),
@@ -386,9 +368,9 @@ def test_bornes_refusees(cls, kw):
     with pytest.raises(ValueError):
         cls(**kw)
 
+
 def test_vol_init_hors_table():
     """Un volume initial hors de la table est refusé."""
-    from hydrosim.controller.reservoir import ReservoirCtrl
     with pytest.raises(ValueError):
         ReservoirCtrl(Reservoir("R", [0, 1e6], [300, 310]), 3600, 2e6)
 
@@ -404,14 +386,6 @@ def _avec(f):
     v = vallee_fictive()
     f(v)
     return v
-
-
-def _bief_double(v):
-    v.biefs.append(v.biefs[0])
-
-
-def _aval_faux(v):
-    v.biefs[0].aval = "MILEU"
 
 
 E0 = entrees()
@@ -435,16 +409,16 @@ def test_entrees_refusees(cas):
 
 
 @pytest.mark.parametrize("v, etat", [
-    (_avec(_aval_faux), ETAT),                                                       # l'eau disparaîtrait
-    (_avec(lambda v: setattr(v.usines["BAS"], "reservoir", "BASS")), ETAT),          # usine jamais simulée
-    (_avec(_bief_double), ETAT),                                                     # débit compté deux fois
-    (vallee_fictive(), Etat({"HAUT": 150e6, "MILIEU": 2e6})),                        # volume initial manquant
-    (vallee_fictive(), Etat(ETAT.vol | {"BASS": 1e6})),                              # retenue inconnue
+    (_avec(lambda v: setattr(v.biefs[0], "aval", "MILEU")), ETAT),          # l'eau disparaîtrait
+    (_avec(lambda v: setattr(v.usines["BAS"], "reservoir", "BASS")), ETAT),  # usine jamais simulée
+    (_avec(lambda v: v.biefs.append(v.biefs[0])), ETAT),                     # débit compté deux fois
+    (vallee_fictive(), Etat({"HAUT": 150e6, "MILIEU": 2e6})),                # volume initial manquant
+    (vallee_fictive(), Etat(ETAT.vol | {"BASS": 1e6})),                      # retenue inconnue
 ])
 def test_topologie_et_etat_refuses(v, etat):
     """Nom de retenue inconnu, bief en double ou état initial incomplet : erreur avant de simuler."""
     with pytest.raises(ValueError):
-        run_time_series(v, Period(IDX[0], 4), entrees(), etat)
+        simu(etat=etat, v=v, nb=4)
 
 
 @pytest.mark.parametrize("nb, dt", [(0, 1800), (2.5, 1800), (4, 0), (4, -1800)])
