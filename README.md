@@ -8,14 +8,10 @@ hydrosim/
   element/      reservoir.py usine.py bief.py   # ce que c'est (paramètres, @dataclass)
   controller/   reservoir.py usine.py bief.py   # ce que ça fait à chaque pas (état)
   physique.py          # TOUTES les équations de la physique de l'eau (bilan, Hayami, chute, puissance)
-  vallee.py            # conteneur + ordre amont → aval
-  period.py            # Period(start, nb_pas, resolution_s)
-  etat.py              # Etat : volumes, historique des biefs, débits, puissances : pour reprendre une simulation
-  create.py            # create_reservoir / create_usine / create_pompe / create_bief
-  run_time_series.py   # boucle temporelle
-  bilan.py             # dépassements des bornes déclarées (min / max)
-  calage.py            # calage de τ et Pe d'un bief sur mesures
-  plot.py              # tracé plotly (optionnel)
+  create.py            # create_reservoir / create_usine / create_pompe / create_bief : tous les paramètres
+  vallee.py            # Vallee (ouvrages, ordre amont → aval), Period (horizon), Etat (pour reprendre)
+  run_time_series.py   # boucle temporelle (crée un controller par élément)
+  analyse.py           # dépassements des bornes, résumé, calage d'un bief sur mesures, tracé plotly
   exemples.py          # vallée fictive à 3 barrages
 ```
 

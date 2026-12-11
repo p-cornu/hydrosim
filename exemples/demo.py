@@ -4,7 +4,7 @@ import pandas as pd
 
 from hydrosim import Etat, Period, run_time_series
 from hydrosim.exemples import vallee_fictive
-from hydrosim.plot import trace
+from hydrosim import trace
 
 idx = pd.date_range("2026-01-01", periods=48, freq="30min")
 e = pd.DataFrame({"HAUT-PAF": 60.0, "MILIEU-PAF": 15.0, "BAS-PAF": 5.0, "HAUT-PC0-PROG": 80.0,

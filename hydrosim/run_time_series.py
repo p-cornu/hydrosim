@@ -5,7 +5,7 @@ from .controller.bief import BiefCtrl
 from .controller.reservoir import ReservoirCtrl
 from .controller.usine import UsineCtrl
 from .element.usine import Pompe
-from .etat import Etat
+from .vallee import Etat
 
 
 def aligner(entrees: pd.DataFrame, period) -> pd.DataFrame:

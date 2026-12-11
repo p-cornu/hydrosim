@@ -1,5 +1,8 @@
+"""Après simulation : contraintes dépassées, résumé, calage d'un bief sur des mesures, tracé."""
+import numpy as np
 import pandas as pd
 
+from .element.bief import Bief
 from .run_time_series import aligner
 
 
@@ -7,7 +10,7 @@ def depassements(out: pd.DataFrame, bornes: dict, period) -> pd.DataFrame:
     """Écart aux contraintes déclarées ; 0 si respectée (la simulation ne bloque rien, elle signale).
 
     Clés de `bornes` (valeur constante, ou Series indexée par le temps pour une borne qui varie) :
-      <var>-MIN / <var>-MAX     borne basse / haute (ex. BAS-COT-MAX, AL-QOUT-AM-MIN = débit réservé)
+      <var>-MIN / <var>-MAX     borne basse / haute (ex. BAS-COT-MAX, BAS-QOUT-AM-MIN = débit réservé)
       <var>-VAR-MAX             variation max en valeur absolue, par heure (ex. démodulation)
       <var>-END                 valeur cible en fin d'horizon (écart = cible − valeur finale si > 0)
       <var>-INTERDIT            zones interdites [(a, b), …] (1 si a < valeur < b)
@@ -55,3 +58,32 @@ def _decouper(cle: str):
         if cle.endswith("-" + type_):
             return cle.removesuffix("-" + type_), type_
     return cle, ""
+
+
+def caler_bief(q_amont, q_aval, dt, taus, peclets=(None, 2, 5, 10, 20, 50, 100)):
+    """Cherche le temps de trajet τ et l'étalement Pe qui reproduisent le mieux le débit aval mesuré.
+
+    q_amont, q_aval : séries au pas dt (s), q_aval = contribution du bief seul (apports retirés).
+    Renvoie (tau_s, peclet, rmse).
+    """
+    q_amont, q_aval = np.asarray(q_amont, float), np.asarray(q_aval, float)
+    meilleur = (None, None, np.inf)
+    for tau in taus:
+        for pe in peclets:
+            if pe is not None and tau == 0:
+                continue
+            w = Bief("", "", tau, pe).reponse(dt)
+            sim = np.convolve(q_amont, w)[: len(q_amont)]
+            n = len(w)  # on ignore le début, où l'historique manque
+            rmse = np.sqrt(np.mean((sim[n:] - q_aval[n:]) ** 2))
+            if rmse < meilleur[2]:
+                meilleur = (tau, pe, rmse)
+    return meilleur
+
+
+def trace(df, *colonnes, titre=""):
+    """Colonnes de df sur un seul graphique, en escalier (valeur constante sur chaque pas) ; toutes si aucune donnée."""
+    import plotly.graph_objects as go
+
+    fig = go.Figure([go.Scatter(x=df.index, y=df[c], name=c, line_shape="hv") for c in colonnes or df.columns])
+    return fig.update_layout(title=titre, xaxis_title="temps")
