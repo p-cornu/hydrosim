@@ -36,26 +36,47 @@ def consigne(e: pd.Series, u: str) -> dict:
     raise KeyError(f"Pas de consigne pour {u}")
 
 
+def verifier(vallee, entrees: pd.DataFrame, etat: Etat):
+    """Refuse avant de simuler ce qui fausserait le résultat sans erreur : nom inconnu (faute de frappe),
+    doublon, état initial incomplet, entrée non finie, manquante ou de signe impossible."""
+    res, usines = vallee.reservoirs.keys(), vallee.usines
+    def refuse(quoi, noms):
+        if len(noms):
+            raise ValueError(f"{quoi} : {sorted(noms)}")
+    retenues = {el.reservoir for el in usines.values()} | {b.aval for b in vallee.biefs}
+    retenues |= {el.cote_aval for el in usines.values() if isinstance(el.cote_aval, str)}
+    retenues |= {el.destination for el in usines.values() if isinstance(el, Pompe)}
+    refuse("Retenues inconnues (faute de frappe ?)", retenues - res)
+    liens = [(b.source, b.aval) for b in vallee.biefs]
+    refuse("Biefs en double (débit compté deux fois)", {l for l in liens if liens.count(l) > 1})
+    refuse("Volume initial manquant (Etat.vol)", res - etat.vol.keys())
+    refuse("Volume initial d'une retenue inconnue (Etat.vol)", etat.vol.keys() - res)
+    if not isinstance(entrees.index, pd.DatetimeIndex) or not entrees.index.is_unique:
+        raise ValueError("Entrées : l'index doit être fait de dates, sans doublon")
+    connues = {f"{r}-{s}" for r in res for s in ("PAF", "QBAR", "QOUT", "COT-CONS")}
+    connues |= {f"{u}-{s}" for u in usines for s in ("PC0-PROG", "PC0", "QGEN")} | {b.source for b in vallee.biefs}
+    refuse("Colonnes d'entrée inconnues (faute de frappe ?)", set(entrees.columns) - connues)
+    refuse("Apports manquants (mettre 0 si aucun)", {f"{r}-PAF" for r in res} - set(entrees.columns))
+    refuse("Débits amont ni calculés ni fournis en entrée", {b.source for b in vallee.biefs} - vallee.calculees().keys() - set(entrees.columns))
+    x = entrees.apply(pd.to_numeric)
+    refuse("Valeurs infinies", list(x.columns[np.isinf(x).any()]))
+    refuse("Valeurs manquantes (NaN) ; seule <r>-COT-CONS peut en avoir", [c for c in x if not c.endswith("-COT-CONS") and x[c].isna().any()])
+    refuse("Débits imposés négatifs (créeraient de l'eau)", [c for c in x if c.endswith(("-QBAR", "-QOUT")) and (x[c] < 0).any()])
+
+
 def run_time_series(vallee, period, entrees: pd.DataFrame, etat: Etat) -> tuple[pd.DataFrame, Etat]:
     """Simule la vallée sur la période ; renvoie les résultats et l'état final (pour reprendre).
 
     entrees : <res>-PAF, consignes (<usine>-PC0-PROG…), et si besoin <res>-QBAR, <res>-QOUT imposés,
               <res>-COT-CONS (cote maintenue par les vannes, variable dans le temps).
     """
+    verifier(vallee, entrees, etat)
     dt = period.resolution_s
     res = {r: ReservoirCtrl(el, dt, etat.vol[r], etat.q.get(f"{r}-QOUT-AM", 0.0)) for r, el in vallee.reservoirs.items()}
     usi = {u: UsineCtrl(el, dt, etat.pc0.get(u)) for u, el in vallee.usines.items()}
     bie = [BiefCtrl(b, dt, etat.hist.get(f"{b.source}>{b.aval}"), etat.q.get(b.source, 0.0)) for b in vallee.biefs]
     pompes = [u for u, el in vallee.usines.items() if isinstance(el, Pompe)]
     ordre = vallee.ordre()
-    inconnues = {b.source for b in vallee.biefs} - vallee.calculees().keys() - set(entrees.columns)
-    if inconnues:
-        raise ValueError(f"Débits amont ni calculés ni fournis en entrée : {sorted(inconnues)}")
-    retenues = {el.cote_aval for el in vallee.usines.values() if isinstance(el.cote_aval, str)}
-    retenues |= {el.destination for el in vallee.usines.values() if isinstance(el, Pompe)}
-    if retenues - vallee.reservoirs.keys():
-        raise ValueError(f"Retenues inconnues (faute de frappe ?) : {sorted(retenues - vallee.reservoirs.keys())}")
-
     lignes = []
     for t, e in aligner(entrees, period).iterrows():
         z = {r: rc.z for r, rc in res.items()}  # cotes en début de pas

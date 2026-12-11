@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hydrosim import Etat, Period, caler_bief, depassements, resume, run_time_series
+from hydrosim import Etat, Period, caler_bief, create_usine, depassements, resume, run_time_series
 from hydrosim.controller.bief import BiefCtrl
 from hydrosim.element.bief import Bief
 from hydrosim.controller.usine import UsineCtrl
@@ -426,3 +426,70 @@ def test_vol_init_hors_table():
 def test_n_groupes_lu_dans_un_fichier(n):
     """n_groupes venant d'un XML ou de numpy (2.0, np.int64) est accepté et converti en int."""
     assert Usine(**U, n_groupes=n).n_groupes == 2 and type(Usine(**U, n_groupes=n).n_groupes) is int
+
+
+def _avec(f):
+    """Vallée fictive modifiée par f."""
+    v = vallee_fictive()
+    f(v)
+    return v
+
+
+def _bief_double(v):
+    v.biefs.append(v.biefs[0])
+
+
+def _aval_faux(v):
+    v.biefs[0].aval = "MILEU"
+
+
+E0 = entrees()
+ENTREES_FAUSSES = {
+    "colonne mal écrite": E0.rename(columns={"HAUT-PAF": "HAUT-PAFF"}),
+    "apport absent": E0.drop(columns="BAS-PAF"),
+    "NaN": E0.assign(**{"HAUT-PAF": np.r_[60.0, np.nan, [60.0] * 46]}),
+    "inf": E0.assign(**{"HAUT-PAF": np.r_[60.0, np.inf, [60.0] * 46]}),
+    "QBAR négatif": E0.assign(**{"BAS-QBAR": -30.0}),
+    "QOUT négatif": E0.assign(**{"BAS-QOUT": -30.0}),
+    "index dupliqué": pd.concat([E0, E0.iloc[[2]]]),
+    "index non daté": E0.reset_index(drop=True),
+}
+
+
+@pytest.mark.parametrize("cas", ENTREES_FAUSSES)
+def test_entrees_refusees(cas):
+    """Entrée mal écrite, manquante, non finie ou débit imposé négatif : erreur au lieu d'un résultat faux."""
+    with pytest.raises(ValueError):
+        simu(ENTREES_FAUSSES[cas])
+
+
+@pytest.mark.parametrize("v, etat", [
+    (_avec(_aval_faux), ETAT),                                                       # l'eau disparaîtrait
+    (_avec(lambda v: setattr(v.usines["BAS"], "reservoir", "BASS")), ETAT),          # usine jamais simulée
+    (_avec(_bief_double), ETAT),                                                     # débit compté deux fois
+    (vallee_fictive(), Etat({"HAUT": 150e6, "MILIEU": 2e6})),                        # volume initial manquant
+    (vallee_fictive(), Etat(ETAT.vol | {"BASS": 1e6})),                              # retenue inconnue
+])
+def test_topologie_et_etat_refuses(v, etat):
+    """Nom de retenue inconnu, bief en double ou état initial incomplet : erreur avant de simuler."""
+    with pytest.raises(ValueError):
+        run_time_series(v, Period(IDX[0], 4), entrees(), etat)
+
+
+@pytest.mark.parametrize("nb, dt", [(0, 1800), (2.5, 1800), (4, 0), (4, -1800)])
+def test_period_refusee(nb, dt):
+    """Au moins un pas, pas de temps > 0."""
+    with pytest.raises(ValueError):
+        Period(IDX[0], nb, dt)
+
+
+def test_create_ne_remplace_pas():
+    """create_* refuse un nom déjà utilisé au lieu d'écraser l'ouvrage."""
+    with pytest.raises(ValueError):
+        create_usine(vallee_fictive(), "BAS", pc0=[0, 10], q=[0, 50])
+
+
+def test_cote_aval_nan():
+    """Une cote aval NaN est refusée à la création."""
+    with pytest.raises(ValueError):
+        Usine(**U | {"cote_aval": float("nan")})

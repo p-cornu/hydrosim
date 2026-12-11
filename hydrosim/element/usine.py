@@ -49,6 +49,8 @@ class Usine:
             self.q_ce, _ = table(f"{n} CE(q_ce)", self.q_ce, self.ce.T)
         self.tarage_q, self.tarage_z = table(f"{n} tarage", self.tarage_q, self.tarage_z)
         self.h_qmax, self.qmax_h = table(f"{n} qmax(h)", self.h_qmax, self.qmax_h, positif=True)
+        if self.cote_aval is not None and not isinstance(self.cote_aval, str) and not np.isfinite(self.cote_aval):
+            raise ValueError(f"{n} : cote_aval doit être un nombre fini ou le nom d'une retenue")
         if self.ce is None and self.pc0 is None:
             raise ValueError(f"{n} : il faut une courbe P/Q ou une courbe CE")
         if self.chute_variable and type(self) is Usine and self.cote_aval is None and self.tarage_q is None:
